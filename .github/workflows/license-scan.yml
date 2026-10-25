@@ -1,0 +1,25 @@
+name: License & Compliance Scan
+
+on: [push, pull_request]
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 1. 依存パッケージにGPL等のNGライセンスがないか判定
+      - name: Check Dependency Licenses
+        run: |
+          npx -y license-checker-checker --fail-on 'GPL-2.0;GPL-3.0;AGPL-3.0'
+
+      # 2. 自作コード内にGPLの著作権文やライセンスヘッダーが混入していないか走査
+      - name: Scan Codebase for Copyleft Traces
+        run: |
+          echo "Scanning for GPL/AGPL text in source files..."
+          if grep -rnEI "(General Public License|GNU AFFERO|GPLv[23])" src/; then
+            echo "::error::Suspicious GPL/AGPL header or license notice found in source code!"
+            exit 1
+          else
+            echo "No GPL copyleft notices detected in src/"
+          fi
