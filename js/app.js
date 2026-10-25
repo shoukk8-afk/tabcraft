@@ -998,7 +998,10 @@
     const svgs = R.render(state.score, state.L);
     const wrap = $('score-pages');
     wrap.innerHTML = svgs
-      .map((s, i) => `<div class="score-page" data-page="${i}" style="width:${Math.round(R.W * state.view.zoom)}px">${s}</div>`)
+      .map(
+        (s, i) =>
+          `<div class="score-page" data-page="${i}" style="width:min(${Math.round(R.W * state.view.zoom)}px, ${Math.round(100 * state.view.zoom)}%)">${s}</div>`
+      )
       .join('');
     bindSvgEvents();
     renderPracticeScoreBar();
@@ -1087,8 +1090,9 @@
 
   function svgCoords(e, svg) {
     const pt = svg.createSVGPoint();
-    pt.x = e.clientX;
-    pt.y = e.clientY;
+    const touch = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]);
+    pt.x = touch ? touch.clientX : e.clientX;
+    pt.y = touch ? touch.clientY : e.clientY;
     const ctm = svg.getScreenCTM();
     if (!ctm) return { x: 0, y: 0 };
     const p = pt.matrixTransform(ctm.inverse());
@@ -1300,6 +1304,19 @@
       state.cur.tick = hit.tick;
       renderOverlayOnly();
       return;
+    }
+
+    // タブレット等のタッチ操作で同じ拍を素早く2回タップしたときもダブルクリック（6弦一括選択）として扱う
+    const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+    if (isTouchDevice && hit.area === 'tab') {
+      const nowTap = Date.now();
+      const prevTap = state.lastBeatTap;
+      if (prevTap && prevTap.mi === hit.mi && prevTap.bi === hit.bi && nowTap - prevTap.ts < 360) {
+        state.lastBeatTap = null;
+        onSvgDblClick(e, svg, pi);
+        return;
+      }
+      state.lastBeatTap = { mi: hit.mi, bi: hit.bi, ts: nowTap };
     }
 
     state.selAnchor = { mi: hit.mi, bi: hit.bi };

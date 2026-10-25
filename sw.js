@@ -1,5 +1,5 @@
 /* TabCraft — Service Worker (オフライン動作＆PCアプリインストール対応) */
-const CACHE_NAME = 'tabcraft-desktop-v2.4';
+const CACHE_NAME = 'tabcraft-desktop-v2.5';
 const ASSETS = [
   './',
   './index.html',
