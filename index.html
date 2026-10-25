@@ -122,7 +122,7 @@
           <button class="btn" data-dur="32" title="32分音符">32分</button>
           <span class="pal-div"></span>
           <button class="btn" id="btn-dot" title="付点 (.)">付点 <kbd>.</kbd></button>
-          <button class="btn" id="btn-tuplet" title="3連符 (/)">3連 <kbd>/</kbd></button>
+          <button class="btn" id="btn-tuplet" title="連符メニュー（3連符・5連符・6連符・7連符・カスタム連符の作成・解除） (/)">連符 ▾ <kbd>/</kbd></button>
           <button class="btn" id="btn-rest" title="休符にする (R)">休符 <kbd>R</kbd></button>
           <button class="btn" id="tech-tie" title="この拍のすべての音にタイを設定・解除 (Shift+L)">タイ</button>
           <button class="btn" id="btn-auto-adv" title="フレット入力後に自動で次の拍へ進む">自動送り</button>
@@ -313,6 +313,80 @@
       </div>
     </div>
   </div>
+
+  <!-- 連符ドロップダウンメニュー（プリセット連符 ＋ カスタム「何拍にいくつ詰め込むか」設定） -->
+  <div class="tuplet-popover hidden" id="tuplet-popover" role="dialog" aria-label="連符の設定メニュー">
+    <div class="tup-pop-head">
+      <strong>🎶 連符の作成・設定</strong>
+      <button type="button" class="btn tup-pop-close" id="tup-pop-close" title="閉じる">✕</button>
+    </div>
+    <div class="tup-clear-row hidden" id="tup-clear-row">
+      <button type="button" class="btn danger tup-clear-btn" id="btn-tup-clear">✕ 現在の連符を解除して通常の音符に戻す</button>
+    </div>
+    <div class="tup-section-lbl">よく用いられる連符（クリックで即適用）</div>
+    <div class="tup-preset-grid">
+      <button type="button" class="btn tup-preset-btn" data-tup-n="3" data-tup-beats="1">
+        <span class="tup-num">3連符</span>
+        <small>1拍に3個 (8分3連)</small>
+      </button>
+      <button type="button" class="btn tup-preset-btn" data-tup-n="5" data-tup-beats="1">
+        <span class="tup-num">5連符</span>
+        <small>1拍に5個 (16分5連)</small>
+      </button>
+      <button type="button" class="btn tup-preset-btn" data-tup-n="6" data-tup-beats="1">
+        <span class="tup-num">6連符</span>
+        <small>1拍に6個 (16分6連)</small>
+      </button>
+      <button type="button" class="btn tup-preset-btn" data-tup-n="7" data-tup-beats="1">
+        <span class="tup-num">7連符</span>
+        <small>1拍に7個 (16分7連)</small>
+      </button>
+      <button type="button" class="btn tup-preset-btn" data-tup-n="3" data-tup-beats="0.5">
+        <span class="tup-num">16分3連</span>
+        <small>0.5拍(8分)に3個</small>
+      </button>
+      <button type="button" class="btn tup-preset-btn" data-tup-n="3" data-tup-beats="2">
+        <span class="tup-num">2拍3連</span>
+        <small>2拍(2分)に3個</small>
+      </button>
+    </div>
+
+    <div class="tup-custom-box">
+      <div class="tup-section-lbl">⚙ その他（カスタム連符：何拍に音符をいくつ詰め込むか）</div>
+      <div class="tup-custom-row">
+        <label class="tup-field">
+          <span>対象の長さ（何拍分か）</span>
+          <div class="tup-beat-inputs">
+            <select id="tup-custom-beats-sel">
+              <option value="0.25">0.25拍 (16分音符1つ分)</option>
+              <option value="0.5">0.5拍 (8分音符1つ分)</option>
+              <option value="1" selected>1拍 (4分音符1つ分)</option>
+              <option value="1.5">1.5拍 (付点4分音符分)</option>
+              <option value="2">2拍 (2分音符1つ分)</option>
+              <option value="3">3拍 (付点2分音符分)</option>
+              <option value="4">4拍 (全音符 / 1小節分)</option>
+              <option value="custom">任意の拍数を数値入力...</option>
+            </select>
+            <input type="number" id="tup-custom-beats-num" min="0.25" max="16" step="0.25" value="1" title="何拍分の長さに詰め込むか（4分音符＝1拍）" />
+            <span class="tup-unit">拍分に</span>
+          </div>
+        </label>
+        <label class="tup-field">
+          <span>詰め込む音符の数（2〜24個）</span>
+          <div class="tup-count-inputs">
+            <button type="button" class="btn tup-step-btn" id="tup-count-dec">－</button>
+            <input type="number" id="tup-custom-count" min="2" max="24" step="1" value="5" />
+            <button type="button" class="btn tup-step-btn" id="tup-count-inc">＋</button>
+            <span class="tup-unit">個の音符を詰め込む</span>
+          </div>
+        </label>
+      </div>
+      <button type="button" class="btn primary tup-apply-custom-btn" id="btn-tup-apply-custom">✨ この条件でカスタム連符を作成</button>
+    </div>
+  </div>
+
+  <!-- ボタン使用法ガイドツールチップ（カーソルを置くと機能と使い方を分かりやすく表示） -->
+  <div class="btn-usage-tooltip hidden" id="btn-usage-tooltip" role="tooltip" aria-hidden="true"></div>
 
   <!-- トースト通知 -->
   <div class="toast" id="toast"></div>

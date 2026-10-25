@@ -595,15 +595,31 @@
     for (const f of fs) if (f.b.tuplet) (tg[f.b.tuplet.g] = tg[f.b.tuplet.g] || []).push(f);
     for (const gid in tg) {
       const gf = tg[gid];
-      const cx = (gf[0].x + gf[gf.length - 1].x) / 2;
+      const tupN = String((gf[0].b.tuplet && gf[0].b.tuplet.n) || gf.length || 3);
+      const x1 = gf[0].x - 5;
+      const x2 = gf[gf.length - 1].x + 5;
+      const cx = (x1 + x2) / 2;
+      const halfGap = Math.max(8, tupN.length * 4.5 + 5);
       if (g.showStd) {
-        let y = sys.stdTop - 4;
+        let y = sys.stdTop - 5;
         gf.forEach(f => {
-          if (f.heads) f.heads.forEach(h => (y = Math.min(y, h.y - 10)));
-          if (f.stem) y = Math.min(y, f.stem.yEnd - 6);
+          if (f.heads) f.heads.forEach(h => (y = Math.min(y, h.y - 11)));
+          if (f.stem) y = Math.min(y, f.stem.yEnd - 7);
         });
-        o.push(tx(cx, y, '3', 'tup'));
-      } else o.push(tx(cx, sys.tabBot + 44, '3', 'tup'));
+        if (gf.length > 1 && x2 - x1 > halfGap * 2 + 6) {
+          o.push(pth(`M${r1(x1)} ${r1(y + 4)}V${r1(y)}H${r1(cx - halfGap)}`, 'sl'));
+          o.push(pth(`M${r1(cx + halfGap)} ${r1(y)}H${r1(x2)}V${r1(y + 4)}`, 'sl'));
+        }
+        o.push(tx(cx, y + 3.5, tupN, 'tup'));
+      }
+      if (g.rhythm) {
+        const yb = sys.tabBot + 38;
+        if (gf.length > 1 && x2 - x1 > halfGap * 2 + 6) {
+          o.push(pth(`M${r1(x1)} ${r1(yb - 4)}V${r1(yb)}H${r1(cx - halfGap)}`, 'sl'));
+          o.push(pth(`M${r1(cx + halfGap)} ${r1(yb)}H${r1(x2)}V${r1(yb - 4)}`, 'sl'));
+        }
+        o.push(tx(cx, yb + 3.5, tupN, 'tup'));
+      }
     }
   }
 

@@ -1674,6 +1674,249 @@ body.view-only-mode .tool-panel { display: none !important; }
   border-color: #34d399;
 }
 
+/* ---------- 連符ドロップダウンメニュー (#tuplet-popover) ---------- */
+.tuplet-popover {
+  position: fixed;
+  z-index: 2200;
+  width: min(380px, 94vw);
+  background: #131b2c;
+  border: 1px solid #3b4f73;
+  border-radius: 12px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tuplet-popover.hidden {
+  display: none !important;
+}
+
+.tup-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #26344d;
+  padding-bottom: 8px;
+}
+
+.tup-pop-head strong {
+  font-size: 13.5px;
+  color: #f8fafc;
+}
+
+.tup-pop-close {
+  height: 24px !important;
+  padding: 0 8px !important;
+  font-size: 11px !important;
+}
+
+.tup-clear-row {
+  display: flex;
+}
+
+.tup-clear-row.hidden {
+  display: none !important;
+}
+
+.tup-clear-btn {
+  width: 100%;
+  justify-content: center;
+  height: 30px !important;
+  font-weight: 700 !important;
+}
+
+.tup-section-lbl {
+  font-size: 11px;
+  font-weight: 800;
+  color: #93c5fd;
+  letter-spacing: 0.02em;
+}
+
+.tup-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.tup-preset-btn {
+  height: auto !important;
+  padding: 7px 6px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 2px !important;
+  background: #1c273d !important;
+  border: 1px solid #334566 !important;
+  border-radius: 8px !important;
+}
+
+.tup-preset-btn:hover {
+  background: #253655 !important;
+  border-color: #60a5fa !important;
+}
+
+.tup-preset-btn.active {
+  background: rgba(37, 99, 235, 0.32) !important;
+  border-color: #60a5fa !important;
+}
+
+.tup-preset-btn .tup-num {
+  font-size: 13px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.tup-preset-btn small {
+  font-size: 10px;
+  color: #94a3b8;
+  font-weight: 500;
+}
+
+.tup-custom-box {
+  background: #0d1320;
+  border: 1px solid #293852;
+  border-radius: 9px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tup-custom-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tup-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+
+.tup-beat-inputs,
+.tup-count-inputs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tup-beat-inputs select {
+  flex: 1;
+  min-width: 150px;
+  height: 29px;
+  background: #172133;
+  color: #f8fafc;
+  border: 1px solid #334566;
+  border-radius: 6px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+.tup-beat-inputs input[type="number"],
+.tup-count-inputs input[type="number"] {
+  width: 64px;
+  height: 29px;
+  background: #172133;
+  color: #38bdf8;
+  border: 1px solid #3b82f6;
+  border-radius: 6px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.tup-step-btn {
+  height: 29px !important;
+  width: 30px !important;
+  padding: 0 !important;
+  justify-content: center !important;
+  font-weight: 800 !important;
+}
+
+.tup-unit {
+  font-size: 11.5px;
+  color: #94a3b8;
+  font-weight: 600;
+}
+
+.tup-apply-custom-btn {
+  width: 100%;
+  justify-content: center;
+  height: 32px !important;
+  font-weight: 800 !important;
+}
+
+/* ---------- ボタン使用法ガイドツールチップ (#btn-usage-tooltip) ---------- */
+.btn-usage-tooltip {
+  position: fixed;
+  z-index: 3000;
+  max-width: 330px;
+  min-width: 210px;
+  background: rgba(15, 23, 42, 0.97);
+  border: 1px solid #475569;
+  border-left: 3.5px solid #38bdf8;
+  border-radius: 9px;
+  padding: 9px 12px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.58);
+  color: #f1f5f9;
+  font-size: 12px;
+  line-height: 1.48;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.btn-usage-tooltip.hidden {
+  display: none !important;
+}
+
+.tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.tip-title {
+  font-weight: 800;
+  font-size: 12.5px;
+  color: #7dd3fc;
+}
+
+.tip-kbd {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fde68a;
+  background: rgba(251, 191, 36, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  border-radius: 4px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+
+.tip-desc {
+  color: #e2e8f0;
+  font-size: 11.5px;
+  margin-bottom: 5px;
+}
+
+.tip-how {
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  border-radius: 6px;
+  padding: 4px 7px;
+  font-size: 11px;
+}
+
 /* ---------- 印刷（PDF書き出し：余白を最小化してページいっぱいに大きく出力） ---------- */
 @page {
   size: A4 portrait;
@@ -1681,7 +1924,7 @@ body.view-only-mode .tool-panel { display: none !important; }
 }
 
 @media print {
-  .tool-rail, .tool-panel, .chrome-drawer, .practice-score-bar,
+  .tool-rail, .tool-panel, .chrome-drawer, .practice-score-bar, .tuplet-popover, .btn-usage-tooltip,
   .topbar, .palette-bar, .chord-quickbar, .fretboard-panel, .statusbar, .toast, .modal-backdrop {
     display: none !important;
   }

@@ -33,10 +33,23 @@
 
   /* ---------- 長さ ---------- */
   GT.durTicks = (value, dots, tuplet) => {
+    if (tuplet && typeof tuplet === 'object' && typeof tuplet.ticks === 'number' && tuplet.ticks > 0) {
+      return Math.round(tuplet.ticks);
+    }
     let t = GT.WHOLE / value;
     if (dots) t *= 1.5;
-    if (tuplet) t = (t * 2) / 3;
+    if (tuplet) {
+      const n = typeof tuplet === 'object' && tuplet.n ? tuplet.n : 3;
+      const m = typeof tuplet === 'object' && tuplet.m ? tuplet.m : n === 2 ? 3 : 2;
+      t = (t * m) / n;
+    }
     return Math.round(t);
+  };
+  GT.tupletLabel = tuplet => {
+    if (!tuplet) return '';
+    const n = tuplet.n || 3;
+    if (tuplet.beats && tuplet.beats !== 1) return `${tuplet.beats}拍${n}連符`;
+    return `${n}連符`;
   };
   GT.beatTicks = b => (b.ticks != null ? b.ticks : GT.durTicks(b.value, b.dots, b.tuplet));
   GT.cap = m => (m.ts.n * GT.WHOLE) / m.ts.d;
@@ -492,34 +505,162 @@
     return GT.setBeatDurationWithTie({ measures: [m] }, 0, bi, value, dots);
   };
 
-  /** 3連符の切替。音符→3連符グループ（同じ合計長）/ グループ→元の1音 */
-  GT.toggleTuplet = function (m, bi) {
+  /** 指定した拍が連符グループに属していれば、その連符グループを解除して通常の音符・休符に戻す */
+  GT.clearTupletAt = function (m, bi) {
     const b = m.beats[bi];
-    if (b.tuplet) {
-      const g = b.tuplet.g;
-      const idx = [];
-      m.beats.forEach((x, i) => { if (x.tuplet && x.tuplet.g === g) idx.push(i); });
-      const grp = idx.map(i => m.beats[i]);
-      const total = grp.reduce((a, x) => a + GT.beatTicks(x), 0);
-      const src = grp.find(x => !x.rest) || grp[0];
-      const nb = GT.clone(src);
-      nb.id = GT.uid(); nb.tuplet = null; nb.dots = 0;
-      const v = GT.WHOLE / total;
-      if (GT.DUR_VALUES.includes(v)) nb.value = v; else { nb.rest = true; nb.notes = []; nb.ticks = total; }
-      m.beats.splice(idx[0], idx.length, nb);
-      GT.normalize(m);
-      return 'off';
-    }
-    if (b.dots) return 'dots';
-    if (b.value >= 32 || b.full || b.ticks != null) return 'bad';
-    const g = GT.uid();
-    const v2 = b.value * 2;
-    const first = Object.assign(GT.clone(b), { id: GT.uid(), value: v2, tuplet: { n: 3, g } });
-    const r1 = GT.newBeat({ value: v2, tuplet: { n: 3, g } });
-    const r2 = GT.newBeat({ value: v2, tuplet: { n: 3, g } });
-    m.beats.splice(bi, 1, first, r1, r2);
+    if (!b || !b.tuplet) return null;
+    const g = b.tuplet.g;
+    const starts = GT.starts(m);
+    const idx = [];
+    m.beats.forEach((x, i) => {
+      if (x.tuplet && x.tuplet.g === g) idx.push(i);
+    });
+    if (!idx.length) return null;
+    const startTick = starts[idx[0]] || 0;
+    const grp = idx.map(i => m.beats[i]);
+    const total = grp.reduce((a, x) => a + GT.beatTicks(x), 0);
+    const src = grp.find(x => !x.rest) || grp[0];
+    const durs = GT.ticksToDurations(total);
+    const repl = durs.map((d, di) => {
+      if (di === 0 && src && !src.rest) {
+        const nb = GT.clone(src);
+        nb.id = GT.uid();
+        nb.tuplet = null;
+        nb.value = d.value;
+        nb.dots = d.dots;
+        delete nb.ticks;
+        delete nb.full;
+        return nb;
+      }
+      const rb = GT.newBeat({ value: d.value, dots: d.dots, rest: true, notes: [] });
+      if (di === 0 && grp[0]) {
+        if (grp[0].chord) rb.chord = grp[0].chord;
+        if (grp[0].text) rb.text = grp[0].text;
+      }
+      return rb;
+    });
+    m.beats.splice(idx[0], idx.length, ...repl);
     GT.normalize(m);
-    return 'on';
+    return { startTick, totalTicks: total };
+  };
+
+  /**
+   * 連符を作成する（3連符・5連符・6連符・7連符・任意の「何拍に音符をいくつ詰め込むか」カスタム連符に対応）
+   * @param {object} m 対象小節
+   * @param {number} bi 対象拍インデックス
+   * @param {object} opts { n: 詰め込む音符数(2〜24), spanTicks: 対象長(ticks), beats: 対象拍数(4分音符基準), tick: 開始tick }
+   */
+  GT.applyTuplet = function (m, bi, opts) {
+    opts = opts || {};
+    const n = Math.max(2, Math.min(24, parseInt(opts.n, 10) || 3));
+    let starts = GT.starts(m);
+    let b = m.beats[bi] || m.beats[0];
+    let startTick = opts.tick != null ? opts.tick : starts[bi] || 0;
+
+    // すでに同じ位置に連符がある場合は一度解除して元の拍長に戻してから再構築
+    let prevTotal = null;
+    if (b && b.tuplet) {
+      const prevN = b.tuplet.n || 3;
+      const prevSpan = b.tuplet.spanTicks || 0;
+      const cleared = GT.clearTupletAt(m, bi);
+      if (cleared) {
+        startTick = cleared.startTick;
+        prevTotal = cleared.totalTicks;
+        // 同じ種類の連符がトグル指定された場合は解除のみで完了
+        if (opts.toggleIfSame && prevN === n && (!opts.spanTicks || Math.abs(prevSpan - opts.spanTicks) < 5)) {
+          return { status: 'off', startTick };
+        }
+      }
+      starts = GT.starts(m);
+      bi = Math.max(0, GT.beatAt(m, startTick));
+      b = m.beats[bi] || m.beats[0];
+    }
+
+    const cap = GT.cap(m);
+    const maxAvail = Math.max(0, cap - startTick);
+    if (maxAvail < 60) return { status: 'overflow' };
+
+    let spanTicks = opts.spanTicks ? Math.round(opts.spanTicks) : 0;
+    if (!spanTicks) {
+      if (prevTotal) {
+        spanTicks = prevTotal;
+      } else if (b && !b.rest && !b.full) {
+        spanTicks = GT.beatTicks(b);
+      } else {
+        spanTicks = opts.defaultSpanTicks || 480;
+      }
+    }
+    if (spanTicks > maxAvail) {
+      if (opts.strictSpan) return { status: 'overflow', maxBeats: Math.round((maxAvail / 480) * 100) / 100 };
+      spanTicks = maxAvail;
+    }
+    if (spanTicks < 60) return { status: 'bad' };
+
+    // 連符内の各拍の表示用音価（連桁・符尾の本数）を音楽理論に沿って自動決定
+    const p2 = n === 2 ? 3 : Math.max(1, Math.pow(2, Math.floor(Math.log2(Math.max(2, n)))));
+    const refNoteTicks = spanTicks / p2;
+    const rawVal = GT.WHOLE / Math.max(15, refNoteTicks);
+    let visVal = 8;
+    let bestDiff = Infinity;
+    for (const dv of GT.DUR_VALUES) {
+      const diff = Math.abs(Math.log2(dv) - Math.log2(Math.max(1, rawVal)));
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        visVal = dv;
+      }
+    }
+
+    // [startTick, startTick + spanTicks) の範囲に既存の音符があれば先頭から引き継ぐ
+    const existingNotesBeats = [];
+    let p = 0;
+    for (const xb of m.beats) {
+      const xt = GT.beatTicks(xb);
+      if (p >= startTick && p < startTick + spanTicks && (!xb.rest || xb.chord || xb.text)) {
+        existingNotesBeats.push(GT.clone(xb));
+      }
+      p += xt;
+    }
+
+    const g = GT.uid();
+    const baseTick = Math.floor(spanTicks / n);
+    const remTicks = spanTicks - baseTick * n;
+    const beatsCount = Math.round((spanTicks / 480) * 100) / 100;
+
+    const tupBeats = [];
+    for (let i = 0; i < n; i++) {
+      const itemTicks = baseTick + (i < remTicks ? 1 : 0);
+      const src = existingNotesBeats[i];
+      const nb = src
+        ? Object.assign(GT.clone(src), {
+            id: GT.uid(),
+            value: visVal,
+            dots: 0,
+          })
+        : GT.newBeat({ value: visVal, dots: 0, rest: true, notes: [] });
+      delete nb.ticks;
+      delete nb.full;
+      nb.tuplet = {
+        n,
+        beats: beatsCount,
+        spanTicks,
+        ticks: itemTicks,
+        g,
+      };
+      tupBeats.push(nb);
+    }
+
+    GT.writeBeatsAt(m, startTick, tupBeats);
+    return { status: 'on', n, beats: beatsCount, spanTicks, startTick };
+  };
+
+  /** 3連符の切替（互換API） */
+  GT.toggleTuplet = function (m, bi, defaultSpanTicks) {
+    const res = GT.applyTuplet(m, bi, {
+      n: 3,
+      defaultSpanTicks: defaultSpanTicks || 480,
+      toggleIfSame: true,
+    });
+    return res.status;
   };
 
   GT.makeTupletRests = (value) => {

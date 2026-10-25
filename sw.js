@@ -1,5 +1,5 @@
 /* TabCraft — Service Worker (オフライン動作＆PCアプリインストール対応) */
-const CACHE_NAME = 'tabcraft-desktop-v2.5';
+const CACHE_NAME = 'tabcraft-desktop-v2.8';
 const ASSETS = [
   './',
   './index.html',
@@ -36,7 +36,7 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-store' })
       .then(res => {
         if (res && res.status === 200 && res.type === 'basic') {
           const clone = res.clone();

@@ -29,9 +29,12 @@ New-Item -ItemType Directory -Path (Join-Path $stageDir "cloud-data") | Out-Null
 Copy-Item "index.html", "styles.css", "manifest.json", "sw.js", "TabCraft.exe" -Destination $stageDir -Force
 Copy-Item "js\*" -Destination (Join-Path $stageDir "js") -Recurse -Force
 Copy-Item "assets\*" -Destination (Join-Path $stageDir "assets") -Recurse -Force
-if (Test-Path "cloud-data\*") {
-  Copy-Item "cloud-data\*" -Destination (Join-Path $stageDir "cloud-data") -Recurse -Force
-}
+
+# 公開配布用パッケージ・ソースフォルダには個人の楽譜データを一切含めず、初期状態の空オブジェクトのみを同梱
+New-Item -ItemType Directory -Path "cloud-data" -Force | Out-Null
+Set-Content -Path "cloud-data\cloud-sync.js" -Value "window.__TABCRAFT_SHARED_CLOUD__ = {};" -Encoding UTF8
+Remove-Item "cloud-data\cloud-store.json" -Force -ErrorAction SilentlyContinue
+Set-Content -Path (Join-Path $stageDir "cloud-data\cloud-sync.js") -Value "window.__TABCRAFT_SHARED_CLOUD__ = {};" -Encoding UTF8
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $zipPath)
@@ -53,12 +56,16 @@ Remove-Item $zipPath -ErrorAction SilentlyContinue
 
 $instDir = Join-Path $env:LOCALAPPDATA "Programs\TabCraft"
 if (Test-Path $instDir) {
-  Write-Host "5. Syncing updated files to installed app directory ($instDir)..."
-  New-Item -ItemType Directory -Path (Join-Path $instDir "js") -Force | Out-Null
-  New-Item -ItemType Directory -Path (Join-Path $instDir "assets") -Force | Out-Null
-  Copy-Item "index.html", "styles.css", "manifest.json", "sw.js", "TabCraft.exe" -Destination $instDir -Force
-  Copy-Item "js\*" -Destination (Join-Path $instDir "js") -Recurse -Force
-  Copy-Item "assets\*" -Destination (Join-Path $instDir "assets") -Recurse -Force
+  try {
+    Write-Host "5. Syncing updated files to installed app directory ($instDir)..."
+    New-Item -ItemType Directory -Path (Join-Path $instDir "js") -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $instDir "assets") -Force | Out-Null
+    Copy-Item "index.html", "styles.css", "manifest.json", "sw.js", "TabCraft.exe" -Destination $instDir -Force
+    Copy-Item "js\*" -Destination (Join-Path $instDir "js") -Recurse -Force
+    Copy-Item "assets\*" -Destination (Join-Path $instDir "assets") -Recurse -Force
+  } catch {
+    Write-Host "   (Skipped local installed directory sync: $($_.Exception.Message))"
+  }
 }
 
 Write-Host "BUILD_SUCCESS: TabCraft.exe and TabCraft-Setup.exe generated."

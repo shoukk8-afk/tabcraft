@@ -164,7 +164,21 @@
     }
   }
 
+  function isLocalEnvironment() {
+    try {
+      const proto = window.location.protocol;
+      const host = window.location.hostname;
+      return proto === 'file:' || host === '127.0.0.1' || host === 'localhost' || host === '';
+    } catch (e) {
+      return false;
+    }
+  }
+
   async function fetchSharedServerStore() {
+    if (!isLocalEnvironment()) {
+      Cloud.lastSyncOnline = false;
+      return null;
+    }
     try {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), 1200) : null;
@@ -172,6 +186,7 @@
         method: 'GET',
         mode: 'cors',
         cache: 'no-store',
+        headers: { 'X-TabCraft-Client': '1' },
         signal: ctrl ? ctrl.signal : undefined,
       });
       if (timer) clearTimeout(timer);
@@ -187,13 +202,17 @@
 
   async function pushSharedServerStore(storeObj) {
     window.__TABCRAFT_SHARED_CLOUD__ = storeObj;
+    if (!isLocalEnvironment()) return false;
     try {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), 1500) : null;
       const res = await fetch(SYNC_API_URL, {
         method: 'POST',
         mode: 'cors',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-TabCraft-Client': '1',
+        },
         body: JSON.stringify(storeObj),
         signal: ctrl ? ctrl.signal : undefined,
       });

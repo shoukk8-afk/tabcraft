@@ -80,7 +80,7 @@ class TabCraftLauncher
             // すでにバックグラウンドサーバーが稼働中
         }
 
-        string url = "http://127.0.0.1:" + port + "/?desktop=1";
+        string url = "http://127.0.0.1:" + port + "/?desktop=1&t=" + (DateTime.UtcNow.Ticks / 10000000L);
         string browserExe = FindAppHostBrowser();
         string profileDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -204,19 +204,29 @@ class TabCraftLauncher
                 client.SendTimeout = 8000;
                 using (NetworkStream ns = client.GetStream())
                 {
-                    // リクエストヘッダとボディをバイト単位で読み取る
+                    // リクエストヘッダとボディをバイト単位で読み取る（最大10MB上限でメモリ枯渇攻撃を防止）
+                    const int MAX_BODY_BYTES = 10 * 1024 * 1024;
                     MemoryStream ms = new MemoryStream();
                     byte[] buf = new byte[8192];
                     int headerEnd = -1;
                     int contentLen = 0;
                     string reqMethod = "GET";
                     string rawPath = "/";
+                    string reqOrigin = "";
+                    string clientToken = "";
 
                     while (true)
                     {
                         int r = ns.Read(buf, 0, buf.Length);
                         if (r <= 0) break;
                         ms.Write(buf, 0, r);
+                        if (ms.Length > MAX_BODY_BYTES + 16384)
+                        {
+                            byte[] tooLarge = Encoding.UTF8.GetBytes("{\"error\":\"Payload Too Large\"}");
+                            WriteCorsHeader(ns, "413 Payload Too Large", "application/json; charset=utf-8", tooLarge.Length, null, reqOrigin);
+                            ns.Write(tooLarge, 0, tooLarge.Length);
+                            return;
+                        }
                         byte[] cur = ms.ToArray();
                         if (headerEnd < 0)
                         {
@@ -240,6 +250,21 @@ class TabCraftLauncher
                                     {
                                         int.TryParse(ln.Substring(15).Trim(), out contentLen);
                                     }
+                                    else if (ln.StartsWith("Origin:", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        reqOrigin = ln.Substring(7).Trim();
+                                    }
+                                    else if (ln.StartsWith("X-TabCraft-Client:", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        clientToken = ln.Substring(18).Trim();
+                                    }
+                                }
+                                if (contentLen < 0 || contentLen > MAX_BODY_BYTES)
+                                {
+                                    byte[] tooLarge = Encoding.UTF8.GetBytes("{\"error\":\"Payload Too Large\"}");
+                                    WriteCorsHeader(ns, "413 Payload Too Large", "application/json; charset=utf-8", tooLarge.Length, null, reqOrigin);
+                                    ns.Write(tooLarge, 0, tooLarge.Length);
+                                    return;
                                 }
                             }
                         }
@@ -253,18 +278,28 @@ class TabCraftLauncher
                     if (qIdx >= 0) rawPath = rawPath.Substring(0, qIdx);
                     rawPath = Uri.UnescapeDataString(rawPath);
 
-                    // CORS プリフライト対応（ブラウザの file:// や別ポートからのクラウド同期を許可）
+                    // 外部の無関係な悪意あるWebサイトからのクロスオリジンアクセスを遮断
+                    if (!IsTrustedOrigin(reqOrigin))
+                    {
+                        byte[] forbid = Encoding.UTF8.GetBytes("{\"error\":\"Forbidden Origin\"}");
+                        WriteCorsHeader(ns, "403 Forbidden", "application/json; charset=utf-8", forbid.Length, null, "");
+                        ns.Write(forbid, 0, forbid.Length);
+                        return;
+                    }
+
+                    // CORS プリフライト対応（許可されたローカル/TabCraftオリジンのみ）
                     if (reqMethod == "OPTIONS")
                     {
-                        WriteCorsHeader(ns, "204 No Content", "text/plain", 0, null);
+                        WriteCorsHeader(ns, "204 No Content", "text/plain", 0, null, reqOrigin);
                         return;
                     }
 
                     // インストーラー・アンインストーラーからの安全な停止リクエスト (/api/shutdown)
-                    if (rawPath.Equals("/api/shutdown", StringComparison.OrdinalIgnoreCase))
+                    // POST かつブラウザ Origin ヘッダが無いローカルプロセスからの通信のみ許可
+                    if (rawPath.Equals("/api/shutdown", StringComparison.OrdinalIgnoreCase) && reqMethod == "POST" && string.IsNullOrEmpty(reqOrigin))
                     {
                         byte[] okBytes = Encoding.UTF8.GetBytes("{\"ok\":true}");
-                        WriteCorsHeader(ns, "200 OK", "application/json; charset=utf-8", okBytes.Length, null);
+                        WriteCorsHeader(ns, "200 OK", "application/json; charset=utf-8", okBytes.Length, null, reqOrigin);
                         ns.Write(okBytes, 0, okBytes.Length);
                         ns.Flush();
                         running = false;
@@ -280,10 +315,18 @@ class TabCraftLauncher
                     // クラウド同期APIエンドポイント (/api/cloud)
                     if (rawPath.Equals("/api/cloud", StringComparison.OrdinalIgnoreCase))
                     {
+                        // カスタムヘッダ X-TabCraft-Client: 1 を必須化（<script>/<img>/<form> 等の単純リクエストを完全遮断）
+                        if (clientToken != "1")
+                        {
+                            byte[] badReq = Encoding.UTF8.GetBytes("{\"error\":\"Missing client header\"}");
+                            WriteCorsHeader(ns, "403 Forbidden", "application/json; charset=utf-8", badReq.Length, null, reqOrigin);
+                            ns.Write(badReq, 0, badReq.Length);
+                            return;
+                        }
                         if (reqMethod == "GET")
                         {
                             byte[] jsonBytes = ReadCloudStoreBytes();
-                            WriteCorsHeader(ns, "200 OK", "application/json; charset=utf-8", jsonBytes.Length, null);
+                            WriteCorsHeader(ns, "200 OK", "application/json; charset=utf-8", jsonBytes.Length, null, reqOrigin);
                             ns.Write(jsonBytes, 0, jsonBytes.Length);
                             return;
                         }
@@ -293,8 +336,15 @@ class TabCraftLauncher
                             int bodyOffset = headerEnd + 4;
                             int bodyCount = Math.Max(0, Math.Min(contentLen, allBytes.Length - bodyOffset));
                             string bodyJson = bodyCount > 0 ? Encoding.UTF8.GetString(allBytes, bodyOffset, bodyCount) : "{}";
+                            if (!bodyJson.TrimStart().StartsWith("{"))
+                            {
+                                byte[] badJson = Encoding.UTF8.GetBytes("{\"error\":\"Invalid JSON payload\"}");
+                                WriteCorsHeader(ns, "400 Bad Request", "application/json; charset=utf-8", badJson.Length, null, reqOrigin);
+                                ns.Write(badJson, 0, badJson.Length);
+                                return;
+                            }
                             byte[] savedBytes = SaveCloudStoreBytes(bodyJson);
-                            WriteCorsHeader(ns, "200 OK", "application/json; charset=utf-8", savedBytes.Length, null);
+                            WriteCorsHeader(ns, "200 OK", "application/json; charset=utf-8", savedBytes.Length, null, reqOrigin);
                             ns.Write(savedBytes, 0, savedBytes.Length);
                             return;
                         }
@@ -306,10 +356,40 @@ class TabCraftLauncher
                     string rel = rawPath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
                     string fullPath = Path.GetFullPath(Path.Combine(appRoot, rel));
 
-                    if (!fullPath.StartsWith(Path.GetFullPath(appRoot), StringComparison.OrdinalIgnoreCase) || !File.Exists(fullPath))
+                    if (!fullPath.StartsWith(Path.GetFullPath(appRoot), StringComparison.OrdinalIgnoreCase))
                     {
                         byte[] notFound = Encoding.UTF8.GetBytes("404 Not Found");
-                        WriteCorsHeader(ns, "404 Not Found", "text/plain; charset=utf-8", notFound.Length, null);
+                        WriteCorsHeader(ns, "404 Not Found", "text/plain; charset=utf-8", notFound.Length, null, reqOrigin);
+                        ns.Write(notFound, 0, notFound.Length);
+                        return;
+                    }
+
+                    // 開発フォルダにより新しいアセットが存在する場合は自動的に最新ファイルを同期・配信
+                    string devRoot = @"C:\Users\mathl\.gemini\antigravity\scratch\tabcraft";
+                    if (Directory.Exists(devRoot) && !rel.StartsWith("cloud-data", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string devPath = Path.GetFullPath(Path.Combine(devRoot, rel));
+                        if (devPath.StartsWith(Path.GetFullPath(devRoot), StringComparison.OrdinalIgnoreCase) && File.Exists(devPath))
+                        {
+                            if (!File.Exists(fullPath) || File.GetLastWriteTimeUtc(devPath) > File.GetLastWriteTimeUtc(fullPath))
+                            {
+                                try
+                                {
+                                    Directory.CreateDirectory(Path.GetDirectoryName(fullPath));
+                                    File.Copy(devPath, fullPath, true);
+                                }
+                                catch
+                                {
+                                    fullPath = devPath;
+                                }
+                            }
+                        }
+                    }
+
+                    if (!File.Exists(fullPath))
+                    {
+                        byte[] notFound = Encoding.UTF8.GetBytes("404 Not Found");
+                        WriteCorsHeader(ns, "404 Not Found", "text/plain; charset=utf-8", notFound.Length, null, reqOrigin);
                         ns.Write(notFound, 0, notFound.Length);
                         return;
                     }
@@ -321,7 +401,7 @@ class TabCraftLauncher
                     {
                         extraHeader = "Content-Disposition: attachment; filename=\"" + Path.GetFileName(fullPath) + "\"\r\n";
                     }
-                    WriteCorsHeader(ns, "200 OK", mime, body.Length, extraHeader);
+                    WriteCorsHeader(ns, "200 OK", mime, body.Length, extraHeader, reqOrigin);
                     ns.Write(body, 0, body.Length);
                 }
             }
@@ -359,15 +439,14 @@ class TabCraftLauncher
             try
             {
                 File.WriteAllBytes(CloudStoreFile, bytes);
-                // file:// でブラウザから直接開いた場合にも同期されるよう cloud-sync.js にもミラー書き出し
-                WriteJsMirror(appRoot, json);
-                string devDir = @"C:\Users\mathl\.gemini\antigravity\scratch\tabcraft";
-                if (Directory.Exists(devDir) && !string.Equals(Path.GetFullPath(appRoot).TrimEnd('\\'), Path.GetFullPath(devDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                // 公開用・開発用ソースフォルダ（desktop\TabCraftLauncher.cs が存在する場所）には個人データを書き出さず、
+                // ユーザー専用フォルダ (%LOCALAPPDATA%\Programs\TabCraft) のみにミラーを保存する
+                if (!File.Exists(Path.Combine(appRoot, "desktop", "TabCraftLauncher.cs")))
                 {
-                    WriteJsMirror(devDir, json);
+                    WriteJsMirror(appRoot, json);
                 }
                 string instDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "TabCraft");
-                if (Directory.Exists(instDir) && !string.Equals(Path.GetFullPath(appRoot).TrimEnd('\\'), Path.GetFullPath(instDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                if (Directory.Exists(instDir) && !File.Exists(Path.Combine(instDir, "desktop", "TabCraftLauncher.cs")))
                 {
                     WriteJsMirror(instDir, json);
                 }
@@ -389,15 +468,31 @@ class TabCraftLauncher
         catch { }
     }
 
-    static void WriteCorsHeader(Stream s, string status, string mime, int len, string extra)
+    static bool IsTrustedOrigin(string origin)
     {
+        if (string.IsNullOrEmpty(origin)) return true;
+        if (origin.Equals("null", StringComparison.OrdinalIgnoreCase)) return true; // file://
+        if (origin.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase)) return true;
+        if (origin.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        if (origin.StartsWith("https://127.0.0.1", StringComparison.OrdinalIgnoreCase)) return true;
+        if (origin.StartsWith("https://localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    static void WriteCorsHeader(Stream s, string status, string mime, int len, string extra, string reqOrigin)
+    {
+        string allowOrigin = IsTrustedOrigin(reqOrigin) && !string.IsNullOrEmpty(reqOrigin)
+            ? reqOrigin
+            : "http://127.0.0.1:49188";
         string hdr = "HTTP/1.1 " + status + "\r\n" +
                      "Content-Type: " + mime + "\r\n" +
                      "Content-Length: " + len + "\r\n" +
                      "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
-                     "Access-Control-Allow-Origin: *\r\n" +
+                     "X-Content-Type-Options: nosniff\r\n" +
+                     "X-Frame-Options: SAMEORIGIN\r\n" +
+                     "Access-Control-Allow-Origin: " + allowOrigin + "\r\n" +
                      "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
-                     "Access-Control-Allow-Headers: Content-Type\r\n" +
+                     "Access-Control-Allow-Headers: Content-Type, X-TabCraft-Client\r\n" +
                      "Access-Control-Allow-Private-Network: true\r\n" +
                      (extra ?? "") +
                      "Connection: close\r\n\r\n";

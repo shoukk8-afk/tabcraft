@@ -271,8 +271,9 @@
     const info = currentBeatInfo();
     const b = info.b;
 
-    if (!b.rest && info.start === state.cur.tick) {
+    if ((!b.rest || b.tuplet) && info.start === state.cur.tick) {
       const n = GT.setNote(b, s, fret);
+      GT.normalize(m);
       GT.syncTiedChain(state.score, mi, info.bi);
       A.pluck(GT.pitch(state.score, n), 0.45, { fret });
     } else {
@@ -322,6 +323,17 @@
       }
     });
     const cap = GT.cap(m);
+    if (info.b && info.b.tuplet && info.start === state.cur.tick) {
+      info.b.rest = false;
+      info.b.notes = notes;
+      info.b.chord = chordObj.name;
+      GT.normalize(m);
+      toast(`和音「${chordObj.name}」を連符拍に入力しました`);
+      A.previewBeat(state.score, info.b);
+      if (advanceAfter) moveCursorHoriz(1, true);
+      fullRender();
+      return;
+    }
     const restEnd = info.b.rest ? GT.restRunEnd(m, info.bi) : info.start + GT.beatTicks(info.b);
     const allRestAfter = m.beats.slice(info.bi + 1).every(x => x.rest && !x.tuplet);
     const avail = restEnd - state.cur.tick;
@@ -532,14 +544,110 @@
     }
   }
 
-  function toggleTupletAction() {
+  function closeTupletPopover() {
+    const pop = $('tuplet-popover');
+    if (pop) pop.classList.add('hidden');
+  }
+
+  function applyTupletWithSpec(n, beats) {
     clearDigitTimer();
+    const count = Math.max(2, Math.min(24, parseInt(n, 10) || 3));
+    const beatSpan = Math.max(0.125, Math.min(16, parseFloat(beats) || 1));
+    const spanTicks = Math.round(beatSpan * 480);
     const { m, bi } = currentBeatInfo();
     snapshot();
-    const res = GT.toggleTuplet(m, bi);
-    if (res === 'dots') toast('付点音符は3連符にできません（付点を外してください）');
-    else if (res === 'bad') toast('この音価では3連符にできません');
+    const res = GT.applyTuplet(m, bi, {
+      n: count,
+      spanTicks,
+      tick: state.cur.tick,
+      strictSpan: true,
+      toggleIfSame: true,
+    });
+    closeTupletPopover();
+    if (res.status === 'overflow') {
+      toast(`⚠ この位置から小節末までの残り拍数（残り ${res.maxBeats || 0} 拍分）を超えています`);
+      fullRender();
+      return;
+    }
+    if (res.status === 'off') {
+      state.cur.tick = res.startTick || 0;
+      fullRender();
+      toast('連符を解除して通常の音符・休符に戻しました');
+      return;
+    }
+    if (res.status === 'bad') {
+      toast('この位置では指定された連符を作成できません');
+      fullRender();
+      return;
+    }
+    state.cur.tick = res.startTick != null ? res.startTick : state.cur.tick;
     fullRender();
+    const beatDesc = beatSpan === 1 ? '1拍' : beatSpan === 0.5 ? '0.5拍(8分音符分)' : `${beatSpan}拍分`;
+    toast(`🎶 ${beatDesc}に ${count} 個詰め込む連符（${count}連符）を作成しました（数字キーや指板で音を入力できます）`);
+  }
+
+  function clearTupletAtCursor() {
+    clearDigitTimer();
+    const { m, bi, b } = currentBeatInfo();
+    if (!b || !b.tuplet) {
+      closeTupletPopover();
+      return;
+    }
+    snapshot();
+    const cleared = GT.clearTupletAt(m, bi);
+    if (cleared) state.cur.tick = cleared.startTick || 0;
+    closeTupletPopover();
+    fullRender();
+    toast('連符を解除して通常の音符・休符に戻しました');
+  }
+
+  function toggleTupletAction() {
+    clearDigitTimer();
+    const pop = $('tuplet-popover');
+    const btn = $('btn-tuplet');
+    if (!pop || !btn) return;
+    if (!pop.classList.contains('hidden')) {
+      closeTupletPopover();
+      return;
+    }
+
+    const { b } = currentBeatInfo();
+    const hasTup = !!(b && b.tuplet);
+    const clearRow = $('tup-clear-row');
+    if (clearRow) clearRow.classList.toggle('hidden', !hasTup);
+    const clearBtn = $('btn-tup-clear');
+    if (clearBtn && hasTup) {
+      clearBtn.textContent = `✕ 現在の連符（${GT.tupletLabel(b.tuplet)}）を解除して通常の音符に戻す`;
+    }
+
+    const curN = hasTup ? b.tuplet.n || 3 : 0;
+    const curBeats = hasTup ? b.tuplet.beats || Math.round(((b.tuplet.spanTicks || 480) / 480) * 100) / 100 : 0;
+    pop.querySelectorAll('.tup-preset-btn').forEach(pbtn => {
+      const pn = parseInt(pbtn.getAttribute('data-tup-n'), 10);
+      const pb = parseFloat(pbtn.getAttribute('data-tup-beats'));
+      pbtn.classList.toggle('active', hasTup && pn === curN && Math.abs(pb - curBeats) < 0.02);
+    });
+
+    if (hasTup) {
+      const numInp = $('tup-custom-beats-num');
+      const cntInp = $('tup-custom-count');
+      const selEl = $('tup-custom-beats-sel');
+      if (numInp) numInp.value = String(curBeats || 1);
+      if (cntInp) cntInp.value = String(curN || 3);
+      if (selEl) {
+        const matchOpt = Array.from(selEl.options).find(o => Math.abs(parseFloat(o.value) - curBeats) < 0.01);
+        selEl.value = matchOpt ? matchOpt.value : 'custom';
+      }
+    }
+
+    pop.classList.remove('hidden');
+    const rect = btn.getBoundingClientRect();
+    const popW = pop.offsetWidth || 360;
+    const popH = pop.offsetHeight || 290;
+    const left = Math.max(8, Math.min(window.innerWidth - popW - 8, rect.left));
+    const top = rect.bottom + 6 + popH > window.innerHeight ? Math.max(8, rect.top - popH - 6) : rect.bottom + 6;
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
   }
 
   function turnIntoRest() {
@@ -1460,7 +1568,13 @@
     const dotBtn = $('btn-dot');
     if (dotBtn) dotBtn.classList.toggle('active', !!state.dur.dots);
     const tupBtn = $('btn-tuplet');
-    if (tupBtn) tupBtn.classList.toggle('active', !!(b && b.tuplet));
+    if (tupBtn) {
+      const hasTup = !!(b && b.tuplet);
+      tupBtn.classList.toggle('active', hasTup);
+      tupBtn.innerHTML = hasTup
+        ? `連符(${b.tuplet.n || 3}連) ▾ <kbd>/</kbd>`
+        : `連符 ▾ <kbd>/</kbd>`;
+    }
 
     const toggleState = (id, cond) => {
       const el = $(id);
@@ -1559,7 +1673,7 @@
       const ps = state.score.pitchShift || 0;
       const spdTxt = Math.abs(spd - 1) > 0.01 ? ` ｜ 再生速度: ×${spd}` : '';
       const psTxt = ps !== 0 ? ` ｜ Pitch: ${ps > 0 ? '+' + ps : ps}半音` : '';
-      durEl.textContent = `音価: ${GT.durName(state.dur.value, state.dur.dots)}${b && b.tuplet ? ' (3連符)' : ''}${spdTxt}${psTxt}`;
+      durEl.textContent = `音価: ${GT.durName(state.dur.value, state.dur.dots)}${b && b.tuplet ? ` (${GT.tupletLabel(b.tuplet)})` : ''}${spdTxt}${psTxt}`;
     }
     if (noteEl) {
       if (state.barHover != null || state.barDrag != null) {
@@ -2879,6 +2993,12 @@
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
 
     if (e.key === 'Escape') {
+      const tupPop = $('tuplet-popover');
+      if (tupPop && !tupPop.classList.contains('hidden')) {
+        e.preventDefault();
+        closeTupletPopover();
+        return;
+      }
       if (state.view.viewOnly) {
         setViewOnlyMode(false);
         return;
@@ -3440,6 +3560,484 @@
         () => true
       );
     });
+
+    // 連符ドロップダウンメニュー (#tuplet-popover) のイベント結線
+    const tupPop = $('tuplet-popover');
+    if (tupPop) {
+      const tupClose = $('tup-pop-close');
+      if (tupClose) tupClose.addEventListener('click', closeTupletPopover);
+      const tupClear = $('btn-tup-clear');
+      if (tupClear) tupClear.addEventListener('click', clearTupletAtCursor);
+
+      tupPop.querySelectorAll('.tup-preset-btn').forEach(pbtn => {
+        pbtn.addEventListener('click', () => {
+          const n = parseInt(pbtn.getAttribute('data-tup-n'), 10) || 3;
+          const beats = parseFloat(pbtn.getAttribute('data-tup-beats')) || 1;
+          applyTupletWithSpec(n, beats);
+        });
+      });
+
+      const beatsSel = $('tup-custom-beats-sel');
+      const beatsNum = $('tup-custom-beats-num');
+      const countInp = $('tup-custom-count');
+      if (beatsSel && beatsNum) {
+        beatsSel.addEventListener('change', () => {
+          if (beatsSel.value !== 'custom') {
+            beatsNum.value = beatsSel.value;
+          } else {
+            beatsNum.focus();
+            beatsNum.select();
+          }
+        });
+        beatsNum.addEventListener('input', () => {
+          const v = parseFloat(beatsNum.value);
+          const matchOpt = Array.from(beatsSel.options).find(o => Math.abs(parseFloat(o.value) - v) < 0.01);
+          beatsSel.value = matchOpt ? matchOpt.value : 'custom';
+        });
+      }
+      const decBtn = $('tup-count-dec');
+      if (decBtn && countInp) {
+        decBtn.addEventListener('click', () => {
+          countInp.value = String(Math.max(2, (parseInt(countInp.value, 10) || 3) - 1));
+        });
+      }
+      const incBtn = $('tup-count-inc');
+      if (incBtn && countInp) {
+        incBtn.addEventListener('click', () => {
+          countInp.value = String(Math.min(24, (parseInt(countInp.value, 10) || 3) + 1));
+        });
+      }
+      const applyCustomBtn = $('btn-tup-apply-custom');
+      if (applyCustomBtn) {
+        applyCustomBtn.addEventListener('click', () => {
+          const beats = beatsNum ? parseFloat(beatsNum.value) || 1 : 1;
+          const cnt = countInp ? parseInt(countInp.value, 10) || 3 : 3;
+          applyTupletWithSpec(cnt, beats);
+        });
+      }
+
+      document.addEventListener('pointerdown', e => {
+        if (tupPop.classList.contains('hidden')) return;
+        const tupBtn = $('btn-tuplet');
+        if (!tupPop.contains(e.target) && (!tupBtn || !tupBtn.contains(e.target))) {
+          closeTupletPopover();
+        }
+      });
+    }
+
+    initButtonUsageTooltips();
+  }
+
+  /* ---------- ボタン使用法ガイドツールチップ（カーソルを置くと機能と操作手順を表示） ---------- */
+  const BUTTON_USAGE_GUIDE = {
+    'btn-dot': {
+      title: '付点音符 (Dotted Note)',
+      kbd: '. キー',
+      desc: '音符・休符の長さを通常の 1.5倍 に伸ばします（例: 付点4分音符 ＝ 4分音符＋8分音符分の長さ）。',
+      how: '入力済みの音符にカーソルを合わせて押すか、先にONにしてからTAB譜へ数字を入力します。',
+    },
+    'btn-tuplet': {
+      title: '連符メニュー（3連・5連・6連・7連・カスタム連符）',
+      kbd: '/ キー',
+      desc: '1拍や任意の拍数の中に、3個・5個・6個・7個など指定した数の音符を均等に詰め込む連符を作ります。',
+      how: 'クリックすると下にメニューが開きます。3連符・5連符などの定番連符を選ぶか、「何拍に何個詰め込むか」を指定して作成してください。',
+    },
+    'btn-rest': {
+      title: '休符にする (Rest)',
+      kbd: 'R キー',
+      desc: 'カーソル位置の音符を消して休符にします。',
+      how: '音符の上で押すと休符に変わり、すでに休符の位置で押すと次の拍へカーソルが進みます。',
+    },
+    'tech-tie': {
+      title: 'タイ (Tie / 音を繋げて伸ばす)',
+      kbd: 'Shift + L',
+      desc: '隣り合う同じフレットの音符同士を弧線で繋ぎ、2つ目の音を弾き直さずに1つの長い音として伸ばします。',
+      how: '同じフレット番号を2拍続けて入力し、後ろ側の拍にカーソルを合わせて押します。',
+    },
+    'btn-auto-adv': {
+      title: '自動カーソル送り (Auto Advance)',
+      kbd: '',
+      desc: '数字キーでフレット番号を入力したあと、自動的にカーソルを右（次の拍）へ進める機能です。',
+      how: '単音リフやメロディを素早く連続入力するときはON、1つの拍に複数弦の和音を重ねるときはOFFにします。',
+    },
+    'tech-hp': {
+      title: 'ハンマリング / プリング (Hammer-on / Pull-off)',
+      kbd: 'H キー',
+      desc: '右手はピッキングせず、左手の指で弦を叩く(H)・または引っ掻いて離す(P)ことで次の音を滑らかに鳴らすレガート奏法です。',
+      how: '同じ弦に2つ並んだ音符のうち、「手前の音符」にカーソルを合わせて押してください（次の音との高低で H / P を自動判別します）。',
+    },
+    'tech-slide-legato': {
+      title: 'レガート・スライド (Legato Slide)',
+      kbd: 'S キー',
+      desc: '弦を押さえた指をそのまま次のフレットへ滑らせて移動し、移動先の音はピッキングせずに鳴らす奏法です。',
+      how: 'スライドを始める「手前の音符」にカーソルを合わせて押します（斜線＋スラー曲線が付きます）。',
+    },
+    'tech-slide-shift': {
+      title: 'シフト・スライド (Shift Slide)',
+      kbd: 'Shift + S',
+      desc: '指を滑らせてフレット移動したあと、到着した移動先の音もピッキングして鳴らすスライド奏法です。',
+      how: 'スライドを始める「手前の音符」にカーソルを合わせて押します（斜線のみが付きます）。',
+    },
+    'tech-slide-in': {
+      title: 'スライド・イン (Slide In / 下から滑り込む)',
+      kbd: '',
+      desc: '明確な開始音を鳴らさず、低いフレット側から素早く指を滑り込ませて目的の音を鳴らす装飾奏法です。',
+      how: 'スライド・インをつけたい音符にカーソルを合わせて押します。',
+    },
+    'tech-slide-out': {
+      title: 'スライド・アウト / グリスダウン (Slide Out)',
+      kbd: '',
+      desc: '音を鳴らしたあと、低音フレット方向へ指を滑らせながら余韻を消していく奏法です。',
+      how: 'スライド・アウトをつけたい音符にカーソルを合わせて押します。',
+    },
+    'tech-bend': {
+      title: 'チョーキング / ベンド (Bend / Pre-bend)',
+      kbd: 'B キー',
+      desc: '弦を押し上げて音程を滑らかに高くする奏法です（半音・1音・クォーター・チョーキング＆リリース・プリベンド対応）。',
+      how: '音符にカーソルを合わせて押すと設定画面が開き、上げる音程（1/4音〜2音）と種類を選べます。',
+    },
+    'tech-vib': {
+      title: 'ビブラート (Vibrato)',
+      kbd: 'V キー',
+      desc: '弦を押さえた指を細かく揺らし、音を綺麗に震わせて伸ばす表現奏法です。',
+      how: '揺らしたい音符（またはドラッグ選択した範囲）にカーソルを合わせて押します。',
+    },
+    'tech-wvib': {
+      title: 'ワイド・ビブラート (Wide Vibrato)',
+      kbd: 'Shift + V',
+      desc: '通常のビブラートよりも大きく激しい揺れ幅で音を揺らすロック・ブルース向けの表現奏法です。',
+      how: '強調して揺らしたい音符にカーソルを合わせて押します。',
+    },
+    'tech-tap': {
+      title: 'タッピング / ライトハンド奏法 (Tapping)',
+      kbd: 'T キー',
+      desc: '右手の指で指板上のフレットを直接叩いて発音する奏法です（譜面に「T」マークが付きます）。',
+      how: 'タッピングで鳴らす音符にカーソルを合わせて押します。',
+    },
+    'tech-pm': {
+      title: 'ブリッジミュート / パームミュート (Palm Mute)',
+      kbd: 'P キー',
+      desc: '右手の手刀部分をブリッジ付近の弦に軽く当て、「ズンズン」と重くタイトにミュートした音を出す奏法です。',
+      how: '音符（またはドラッグで範囲選択した複数拍）の上で押すと「P.M. ───」が設定されます。',
+    },
+    'tech-lr': {
+      title: 'レット・リング (Let Ring / 音を伸ばす)',
+      kbd: 'L キー',
+      desc: '次の拍に移っても弦を押さえた指を離さず、アルペジオや開放弦の余韻を重ねて響かせ続ける指示です。',
+      how: '余韻を残したい音符（または選択範囲）にカーソルを合わせて押します。',
+    },
+    'tech-dead': {
+      title: 'ブラッシング / デッドノート (Dead Note)',
+      kbd: 'X キー',
+      desc: '左手で弦に軽く触れて音程を消し、ピッキングで「チャッ」というパーカッシブなリズム音を出す奏法です（譜面に X が入ります）。',
+      how: '入力したい弦・拍にカーソルを合わせて押すと「X」が入力されます。',
+    },
+    'tech-ghost': {
+      title: 'ゴースト・ノート (Ghost Note)',
+      kbd: 'G キー',
+      desc: '通常の音よりも弱い音量でさりげなく添える装飾音です（フレット番号が ( ) で囲まれます）。',
+      how: 'すでに入力されている音符にカーソルを合わせて押します。',
+    },
+    'tech-harm-n': {
+      title: 'ナチュラル・ハーモニクス (Natural Harmonics)',
+      kbd: 'N キー',
+      desc: '12F・7F・5Fなどのフレット真上の弦に指を軽く触れて弾き、澄んだ倍音（ポーンという音）を鳴らす奏法です。',
+      how: '12フレットや7フレットなどの音符を入力し、その音符の上で押します（五線譜がひし形符頭になります）。',
+    },
+    'tech-harm-a': {
+      title: 'アーティフィシャル / ピンチ・ハーモニクス (A.H.)',
+      kbd: '',
+      desc: 'ピッキング直後に親指の側面を弦に当て、「キュイーン」という鋭い高音倍音を鳴らす奏法です。',
+      how: '倍音にしたい音符にカーソルを合わせて押します。',
+    },
+    'tech-arp-up': {
+      title: 'アルペジオ・ストローク（アップ ↑）',
+      kbd: '',
+      desc: '和音を一気に弾くのではなく、低音弦から高音弦へポロロンと順番にずらして鳴らす波線矢印記号です。',
+      how: '複数弦に音が入っている和音の拍にカーソルを合わせて押します。',
+    },
+    'tech-arp-down': {
+      title: 'アルペジオ・ストローク（ダウン ↓）',
+      kbd: '',
+      desc: '高音弦から低音弦へ向かって1弦ずつ順番にずらして鳴らす波線矢印記号です。',
+      how: '複数弦に音が入っている和音の拍にカーソルを合わせて押します。',
+    },
+    'tech-stroke-down': {
+      title: 'ダウン・ピッキング記号 (∏)',
+      kbd: '',
+      desc: 'ピックを上から下へ振り下ろして弾く（ダウンピッキング）ことを譜面上に明記します。',
+      how: '指定したい拍にカーソルを合わせて押します。',
+    },
+    'tech-stroke-up': {
+      title: 'アップ・ピッキング記号 (∨)',
+      kbd: '',
+      desc: 'ピックを下から上へすくい上げて弾く（アップピッキング）ことを譜面上に明記します。',
+      how: '指定したい拍にカーソルを合わせて押します。',
+    },
+    'tech-accent': {
+      title: 'アクセント記号 ( > )',
+      kbd: '',
+      desc: 'その音符を周囲の音より強く目立たせてピッキングする指示記号です。',
+      how: '強調したい音符にカーソルを合わせて押します。',
+    },
+    'tech-haccent': {
+      title: '強アクセント / マルカート ( ^ )',
+      kbd: '',
+      desc: '通常のアクセントよりもさらに鋭く、アタックを強く強調して弾く指示記号です。',
+      how: '強く際立たせたい音符にカーソルを合わせて押します。',
+    },
+    'tech-stacc': {
+      title: 'スタッカート (・)',
+      kbd: '',
+      desc: '音を本来の長さより短く切って、歯切れよく弾く指示記号です。',
+      how: '短く切りたい音符にカーソルを合わせて押します。',
+    },
+    'tech-trem': {
+      title: 'トレモロ・ピッキング (Tremolo Picking)',
+      kbd: '',
+      desc: '同じ音をオルタネイトピッキングで小刻みに高速連打して鳴らし続ける奏法です。',
+      how: '高速連打したい音符にカーソルを合わせて押します（符幹に3本斜線が付きます）。',
+    },
+    'btn-power-chord': {
+      title: 'パワーコード一発生成 (+5度＆オクターブ)',
+      kbd: 'W キー',
+      desc: '現在入力されている単音（ルート音）の上に、5度（+2フレット）とオクターブ上の音を自動で重ねてロック定番のパワーコードにします。',
+      how: '先に6弦〜2弦にルート音（例: 6弦3フレット）を1つ入力してから、このボタン（または W キー）を押してください。',
+    },
+    'bar-sel-measure': {
+      title: '小節全体 ／ スコア全体の範囲選択',
+      kbd: 'Ctrl + A',
+      desc: '現在の小節のすべての拍を一括選択します。',
+      how: '1回押すと現在の小節全体を選択し、もう一度押すと曲全体を選択します（コピーや一括削除・移調に使えます）。',
+    },
+    'btn-del-note': {
+      title: '音符を削除（休符に戻す）',
+      kbd: 'Delete / Backspace',
+      desc: '選択中の音符（または範囲選択したすべての音符）を消して休符に戻します。小節の長さ自体は変わりません。',
+      how: '消したい音符の上で押します。拍をダブルクリックして6弦一括選択してから押すと和音ごと消せます。',
+    },
+    'btn-del-beat': {
+      title: '拍ごと削除して左に詰める',
+      kbd: 'Shift + Delete',
+      desc: '現在の拍自体を取り除き、後ろにある音符を左（前）へ詰めます（小節末尾には自動で休符が補われます）。',
+      how: 'リズムの間隔を詰めたい拍にカーソルを合わせて押します。',
+    },
+    'bar-rep-start': {
+      title: 'リピート開始記号 ( |: )',
+      kbd: '',
+      desc: '繰り返し（リピート）区間の始まりとなる小節線を設定します。',
+      how: '繰り返しの先頭にする小節にカーソルを置いて押します。',
+    },
+    'bar-rep-end': {
+      title: 'リピート終了記号 ( :| )',
+      kbd: '',
+      desc: '繰り返し区間の終わりを設定します。再生時にもリピート開始小節へ戻って繰り返します。',
+      how: '繰り返しの最後にする小節にカーソルを置いて押します。',
+    },
+    'bar-reset-width': {
+      title: '小節幅の自動リセット',
+      kbd: '',
+      desc: '小節線を左右にドラッグして手動変更した小節幅を、すべて見やすい1段4小節の自動幅に戻します。',
+      how: '小節の幅を初期状態に揃えたいときにクリックしてください。',
+    },
+    'btn-chord-top': {
+      title: '小節の上にコードネームを書く',
+      kbd: 'C キー',
+      desc: '小節の上部に「C」「Am7」「G/B」などのコード進行を表示します。',
+      how: 'クリックしてコード名を入力するか、譜面の各小節の上部をダブルクリックしても直接書き込めます。',
+    },
+    'btn-memo-top': {
+      title: '小節メモ・セクション見出しを書く',
+      kbd: 'M キー',
+      desc: '小節の下部に練習メモや指使いの注意書き、小節先頭に「Intro」「サビ」等のセクション名を追加します。',
+      how: 'クリックして入力するか、譜面の各小節の下部をダブルクリックしても直接開けます。',
+    },
+    'btn-pitch-top': {
+      title: '再生ピッチシフト ＆ フレット一括移調',
+      kbd: '',
+      desc: 'TAB譜の数字を変えずに再生音のキーだけ変える「ピッチシフト」や、フレット番号自体を半音・全音・オクターブ単位で上下させる「一括移調」を行います。',
+      how: 'クリックして半音単位の変化量を選択してください（範囲選択中はその範囲だけを移調できます）。',
+    },
+    'btn-toggle-std': {
+      title: '五線譜の表示 ／ 非表示切替',
+      kbd: '',
+      desc: '五線譜を隠して「TAB譜のみ」のすっきりした表示にするか、「五線譜＋TAB譜」の2段表示にするかを切り替えます。',
+      how: 'クリックするたびに五線譜の表示・非表示が即座に切り替わります。',
+    },
+    'btn-metro': {
+      title: '4分音符メトロノーム（クリック音）',
+      kbd: '',
+      desc: '再生中、4分音符1拍ごとに正確なリズムを刻むメトロノーム音を鳴らします（小節の1拍目は高い音でわかりやすく鳴ります）。',
+      how: 'クリックでON / OFFを切り替えられます。再生中にもリアルタイムで切り替え可能です。',
+    },
+    'prac-btn-metro': {
+      title: '集中練習用メトロノーム（4分音符クリック）',
+      kbd: '',
+      desc: '集中練習のループ再生中、および最後の準備用（空の1小節）の間も4分音符ごとにリズムを刻みます。',
+      how: 'クリックでON / OFFを切り替えられます。',
+    },
+    'btn-speed-reset': {
+      title: '再生速度を ×1.00（原曲テンポ）にリセット',
+      kbd: '',
+      desc: '変更した再生速度倍率を一発で標準速度（×1.00）に戻します。',
+      how: '速度スライダーを動かしたあと、元の速度に戻したいときにクリックしてください。',
+    },
+    'btn-fretboard': {
+      title: 'インタラクティブ指板（フレットボード）表示',
+      kbd: '',
+      desc: '画面下部にギターの指板（0〜24フレット・音名付き）を表示します。',
+      how: '指板上のフレットを直接クリックして音符や和音を入力したり、再生中の押弦位置を確認できます。',
+    },
+    'btn-view-mode': {
+      title: '楽譜閲覧モード（編集ツールを隠す）',
+      kbd: 'Escで解除',
+      desc: '上部の編集パレットやカーソル枠を隠し、完成した楽譜デザインのまま画面いっぱいに表示します。',
+      how: '演奏しながら譜面を見たいときに押してください。もう一度押すか Esc キーで編集に戻ります。',
+    },
+  };
+
+  function getUsageGuideForElement(el) {
+    if (!el) return null;
+    const id = el.id;
+    if (id && BUTTON_USAGE_GUIDE[id]) return BUTTON_USAGE_GUIDE[id];
+
+    const dur = el.getAttribute('data-dur');
+    if (dur && GT.DUR_NAMES[dur]) {
+      return {
+        title: `${GT.DUR_NAMES[dur]} に設定`,
+        kbd: '＋ / － キーで変更可',
+        desc: `これから入力する音符や、現在選択している音符の長さを「${GT.DUR_NAMES[dur]}」にします。`,
+        how: '先にこのボタンを押してからTAB譜上で数字キーを打つか、入力済みの音符にカーソルを合わせて押すと長さが変わります。',
+      };
+    }
+
+    const chordName = el.getAttribute('data-chord');
+    if (chordName) {
+      return {
+        title: `和音「${chordName}」をワンクリック入力`,
+        kbd: '',
+        desc: `${chordName} コードのギター押さえ方（6弦分のフレット番号）とコードネームを現在の拍に一発で配置します。`,
+        how: '入力したい拍にカーソルを合わせてクリックするだけです（「連続入力」がONなら自動で次の拍へ進みます）。',
+      };
+    }
+
+    const tupN = el.getAttribute('data-tup-n');
+    if (tupN) {
+      const tupBeats = el.getAttribute('data-tup-beats') || '1';
+      return {
+        title: `${tupBeats === '1' ? '1拍' : tupBeats + '拍'}に ${tupN} 個の音符を詰め込む（${tupN}連符）`,
+        kbd: '',
+        desc: `カーソル位置の ${tupBeats} 拍分の長さを ${tupN} 等分した連符グループを作成します。`,
+        how: 'クリックすると即座に連符が作られます。作成後は数字キーや指板クリックで各連符の音を入力できます。',
+      };
+    }
+
+    if (el.classList.contains('rail-button')) {
+      const lbl = (el.querySelector('.rail-label')?.textContent || '').trim();
+      const map = {
+        選択: '範囲選択・コピー・切り取り・貼り付け・音削除・集中練習登録のツールパネルを横に開きます。',
+        小節: '小節の挿入・複製・削除・拍子変更・リピート記号などの小節編集パネルを横に開きます。',
+        奏法: 'ハンマリング(H/P)、スライド、チョーキング、ビブラート、ブリッジミュート等のギター奏法パネルを開きます。',
+        和音: 'C・G・Amなどのワンクリック和音入力バーとパワーコード一発生成パネルを開きます。',
+      };
+      if (map[lbl]) {
+        return {
+          title: `「${lbl}」ツールパネルを開閉`,
+          kbd: 'Escで閉じる',
+          desc: map[lbl],
+          how: 'クリックするとサブパネルが開き、もう一度クリックすると閉じます。',
+        };
+      }
+    }
+
+    const rawTitle = el.getAttribute('data-orig-title') || el.getAttribute('title');
+    if (rawTitle) {
+      return {
+        title: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 28) || 'ボタンガイド',
+        kbd: '',
+        desc: rawTitle,
+        how: 'クリックして実行します。',
+      };
+    }
+    return null;
+  }
+
+  function initButtonUsageTooltips() {
+    const tipEl = $('btn-usage-tooltip');
+    if (!tipEl) return;
+    let hoverTimer = null;
+    let activeTarget = null;
+
+    const hideTip = () => {
+      clearTimeout(hoverTimer);
+      hoverTimer = null;
+      activeTarget = null;
+      tipEl.classList.add('hidden');
+      tipEl.setAttribute('aria-hidden', 'true');
+    };
+
+    const showTipFor = target => {
+      const info = getUsageGuideForElement(target);
+      if (!info) {
+        hideTip();
+        return;
+      }
+      if (target.hasAttribute('title')) {
+        target.setAttribute('data-orig-title', target.getAttribute('title'));
+        target.removeAttribute('title');
+      }
+      const esc = s => String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+      tipEl.innerHTML = `
+        <div class="tip-head">
+          <span class="tip-title">${esc(info.title)}</span>
+          ${info.kbd ? `<span class="tip-kbd">${esc(info.kbd)}</span>` : ''}
+        </div>
+        <div class="tip-desc">${esc(info.desc)}</div>
+        ${info.how ? `<div class="tip-how">💡 <b>使い方:</b> ${esc(info.how)}</div>` : ''}
+      `;
+      tipEl.classList.remove('hidden');
+      tipEl.setAttribute('aria-hidden', 'false');
+
+      const rect = target.getBoundingClientRect();
+      const tw = tipEl.offsetWidth || 280;
+      const th = tipEl.offsetHeight || 90;
+      let left = rect.left + rect.width / 2 - tw / 2;
+      left = Math.max(8, Math.min(window.innerWidth - tw - 8, left));
+      let top = rect.bottom + 8;
+      if (top + th > window.innerHeight - 8) {
+        top = Math.max(8, rect.top - th - 8);
+      }
+      tipEl.style.left = `${Math.round(left)}px`;
+      tipEl.style.top = `${Math.round(top)}px`;
+    };
+
+    document.addEventListener('pointerover', e => {
+      const btn = e.target && e.target.closest ? e.target.closest('button.btn, select[title], select[data-orig-title], .speed-box, .pitch-box, .bpm-box') : null;
+      if (!btn || btn.classList.contains('fb-cell')) {
+        if (activeTarget) hideTip();
+        return;
+      }
+      if (btn === activeTarget) return;
+      clearTimeout(hoverTimer);
+      activeTarget = btn;
+      if (btn.hasAttribute('title')) {
+        btn.setAttribute('data-orig-title', btn.getAttribute('title'));
+        btn.removeAttribute('title');
+      }
+      hoverTimer = setTimeout(() => {
+        if (activeTarget === btn) showTipFor(btn);
+      }, 140);
+    });
+
+    document.addEventListener('pointerout', e => {
+      if (!activeTarget) return;
+      const rel = e.relatedTarget;
+      if (rel && activeTarget.contains(rel)) return;
+      hideTip();
+    });
+
+    document.addEventListener('pointerdown', hideTip);
+    window.addEventListener('scroll', hideTip, true);
   }
 
   /* ---------- PCデスクトップアプリ化・インストーラー案内 ---------- */
