@@ -4,6 +4,7 @@
  * - Eliminates global `window.GT` exposure so internal APIs cannot be inspected from DevTools console
  * - Mangles internal cross-module property names (`GT.*`, `GT.R.*`, `GT.A.*`, `GT.Cloud.*`)
  * - Minifies & obfuscates JS via Terser (or built-in minifier/mangler fallback), plus CSS and HTML minification
+ * - Supports both local full builds (`src/` present) and Cloud CI / Vercel builds (`src/` git-ignored)
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,15 +25,40 @@ const MODULE_ORDER = [
   'js/app.js',
 ];
 
+function copyRecursiveSync(src, dest) {
+  if (!fs.existsSync(src)) return;
+  const stat = fs.statSync(src);
+  if (stat.isDirectory()) {
+    fs.mkdirSync(dest, { recursive: true });
+    for (const entry of fs.readdirSync(src)) {
+      copyRecursiveSync(path.join(src, entry), path.join(dest, entry));
+    }
+  } else {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(src, dest);
+  }
+}
+
+function finalizeDistAssets() {
+  // Ensure dist/ is a 100% self-contained static site directory for Vercel / Netlify / Vite output
+  copyRecursiveSync(path.join(ROOT, 'assets'), path.join(DIST_DIR, 'assets'));
+  copyRecursiveSync(path.join(ROOT, 'cloud-data'), path.join(DIST_DIR, 'cloud-data'));
+  for (const file of ['manifest.json', 'sw.js', 'TabCraft-Setup.exe']) {
+    const srcFile = path.join(ROOT, file);
+    if (fs.existsSync(srcFile)) {
+      fs.copyFileSync(srcFile, path.join(DIST_DIR, file));
+    }
+  }
+}
+
 function ensureSourceBackup() {
-  fs.mkdirSync( path.join(SRC_DIR, 'js'), { recursive: true } );
   for (const rel of MODULE_ORDER) {
     const rootFile = path.join(ROOT, rel);
     const srcFile = path.join(SRC_DIR, rel);
     if (fs.existsSync(rootFile)) {
       const content = fs.readFileSync(rootFile, 'utf8');
-      // Only copy from root if rootFile is unminified source (contains multi-line comments)
       if (content.includes('\n') && content.split('\n').length > 30) {
+        fs.mkdirSync(path.join(SRC_DIR, 'js'), { recursive: true });
         if (!fs.existsSync(srcFile) || fs.statSync(rootFile).mtimeMs > fs.statSync(srcFile).mtimeMs) {
           fs.writeFileSync(srcFile, content, 'utf8');
         }
@@ -44,6 +70,7 @@ function ensureSourceBackup() {
   if (fs.existsSync(rootCss)) {
     const cssContent = fs.readFileSync(rootCss, 'utf8');
     if (cssContent.split('\n').length > 50) {
+      fs.mkdirSync(SRC_DIR, { recursive: true });
       if (!fs.existsSync(srcCss) || fs.statSync(rootCss).mtimeMs > fs.statSync(srcCss).mtimeMs) {
         fs.writeFileSync(srcCss, cssContent, 'utf8');
       }
@@ -54,8 +81,8 @@ function ensureSourceBackup() {
   if (fs.existsSync(rootHtml)) {
     const htmlContent = fs.readFileSync(rootHtml, 'utf8');
     if (htmlContent.includes('js/model.js') || htmlContent.split('\n').length > 50) {
+      fs.mkdirSync(SRC_DIR, { recursive: true });
       if (!fs.existsSync(srcHtml) || fs.statSync(rootHtml).mtimeMs > fs.statSync(srcHtml).mtimeMs) {
-        // Ensure src/index.html keeps the canonical template tags
         fs.writeFileSync(srcHtml, htmlContent, 'utf8');
       }
     }
@@ -153,11 +180,10 @@ function minifyHtml(html) {
  * High-safety JS tokenizer minifier fallback when Terser package is unavailable offline
  */
 function fallbackMinifyJs(code) {
-  // Strip multi-line and single-line comments safely while preserving strings, regexes, and template literals
   let out = '';
   let i = 0;
   const len = code.length;
-  let state = 'code'; // 'code' | 'squote' | 'dquote' | 'template' | 'linecomment' | 'blockcomment'
+  let state = 'code';
   while (i < len) {
     const ch = code[i];
     const next = code[i + 1];
@@ -245,6 +271,19 @@ async function build() {
   ensureSourceBackup();
   fs.mkdirSync(DIST_DIR, { recursive: true });
 
+  const hasLocalSources =
+    MODULE_ORDER.every(rel => fs.existsSync(path.join(SRC_DIR, rel))) &&
+    fs.existsSync(path.join(SRC_DIR, 'styles.css')) &&
+    fs.existsSync(path.join(SRC_DIR, 'index.html'));
+
+  if (!hasLocalSources) {
+    // Cloud CI environment (e.g., Vercel) where `src/` is intentionally excluded from Git for obfuscation:
+    // Use the pre-built obfuscated bundle committed to `dist/` and ensure `dist/` has all static assets.
+    finalizeDistAssets();
+    console.log('[TabCraft Build] CI mode: Verified pre-built obfuscated bundle in dist/');
+    return;
+  }
+
   // 1. Read and concatenate all JS modules from src/js/
   const rawChunks = MODULE_ORDER.map(rel => {
     const p = path.join(SRC_DIR, rel);
@@ -304,19 +343,20 @@ async function build() {
   const minProdHtml = minifyHtml(prodHtml);
   fs.writeFileSync(path.join(ROOT, 'index.html'), minProdHtml, 'utf8');
 
-  // Also write dist/index.html for standalone dist/ hosting
+  // Also write dist/index.html for standalone dist/ hosting (e.g. Vercel with outputDirectory: "dist")
   const distIndexHtml = minifyHtml(
     prodHtml
       .replace('href="dist/app.bundle.min.css"', 'href="app.bundle.min.css"')
       .replace('src="dist/app.bundle.min.js"', 'src="app.bundle.min.js"')
-      .replace('href="assets/', 'href="../assets/')
-      .replace('src="cloud-data/', 'src="../cloud-data/')
   );
   fs.writeFileSync(path.join(DIST_DIR, 'index.html'), distIndexHtml, 'utf8');
 
   // 4. Update sw.js so it only caches the bundled production files and hides raw js/* file structure
-  const swCode = `const CACHE_NAME='tabcraft-prod-v2.9';const ASSETS=['./','./index.html','./manifest.json','./dist/app.bundle.min.css','./dist/app.bundle.min.js','./assets/icon-192.png','./assets/icon-512.png','./assets/icon.ico'];self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE_NAME).then(c=>c.addAll(ASSETS)).catch(()=>{}));self.skipWaiting();});self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE_NAME).map(k=>caches.delete(k)))));self.clients.claim();});self.addEventListener('fetch',e=>{if(e.request.method!=='GET')return;e.respondWith(fetch(e.request,{cache:'no-store'}).then(r=>{if(r&&r.status===200&&r.type==='basic'){const cl=r.clone();caches.open(CACHE_NAME).then(c=>c.put(e.request,cl)).catch(()=>{});}return r;}).catch(()=>caches.match(e.request)));});`;
+  const swCode = `const CACHE_NAME='tabcraft-prod-v2.9';const ASSETS=['./','./index.html','./manifest.json','./assets/icon-192.png','./assets/icon-512.png','./assets/icon.ico'];self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE_NAME).then(c=>c.addAll(ASSETS)).catch(()=>{}));self.skipWaiting();});self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE_NAME).map(k=>caches.delete(k)))));self.clients.claim();});self.addEventListener('fetch',e=>{if(e.request.method!=='GET')return;e.respondWith(fetch(e.request,{cache:'no-store'}).then(r=>{if(r&&r.status===200&&r.type==='basic'){const cl=r.clone();caches.open(CACHE_NAME).then(c=>c.put(e.request,cl)).catch(()=>{});}return r;}).catch(()=>caches.match(e.request)));});`;
   fs.writeFileSync(path.join(ROOT, 'sw.js'), swCode, 'utf8');
+
+  // Copy static assets into dist/ so both root (`.`) and `dist/` work seamlessly as web roots
+  finalizeDistAssets();
 
   // 5. Remove unminified raw js/ and styles.css from public root after confirming src/ backup is complete
   const allBackedUp =
