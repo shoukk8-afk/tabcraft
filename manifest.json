@@ -1,0 +1,25 @@
+{
+  "name": "TabCraft — ギター専用直感スコアエディタ",
+  "short_name": "TabCraft",
+  "description": "モード切替不要・小節独立編集のギター専用 五線譜＆TAB譜制作デスクトップスタジオ",
+  "start_url": "./index.html?desktop=1",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

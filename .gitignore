@@ -1,0 +1,6 @@
+# Temporary browser profiles and debug logs
+desktop/chrome-preview/
+desktop/preview-profile/
+desktop/chrome-errors.txt
+desktop/preview-dom.html
+desktop/preview-errors.txt
