@@ -27,15 +27,14 @@ jobs:
         run: |
           npx -y license-checker --summary --failOn "GPL-2.0;GPL-3.0;AGPL-3.0;GPL-2.0-only;GPL-3.0-only"
 
-      # 3. 自作コード内に GPL のライセンス告知やヘッダーが残っていないか走査
+# 3. 自作コード内に GPL のライセンス告知やヘッダーが残っていないか走査
       - name: Scan Codebase for Copyleft Traces
         run: |
           echo "Scanning for GPL/AGPL text in source files..."
-          # 対象ディレクトリが存在する場合のみ検索（src, app, componentsなどに対応）
           TARGET_DIR="."
           [ -d "src" ] && TARGET_DIR="src"
           
-          if grep -rnEI --exclude-dir={node_modules,.git,.next,dist,build} "(General Public License|GNU AFFERO|GPLv[23])" "$TARGET_DIR"; then
+          if grep -rnEI --exclude-dir={node_modules,.git,.github,.next,dist,build} "(General Public License|GNU AFFERO|GPLv[23])" "$TARGET_DIR"; then
             echo "::error::Suspicious GPL/AGPL header or license notice found in source code!"
             exit 1
           else
