@@ -8,18 +8,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 1. 依存パッケージにGPL等のNGライセンスがないか判定
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # 1. 依存ライブラリをインストール
+      - name: Install Dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          elif [ -f package.json ]; then
+            npm install
+          fi
+
+      # 2. 外部ライブラリに GPL / AGPL が含まれていないか判定
       - name: Check Dependency Licenses
         run: |
-          npx -y license-checker-checker --fail-on 'GPL-2.0;GPL-3.0;AGPL-3.0'
+          npx -y license-checker --summary --failOn "GPL-2.0;GPL-3.0;AGPL-3.0;GPL-2.0-only;GPL-3.0-only"
 
-      # 2. 自作コード内にGPLの著作権文やライセンスヘッダーが混入していないか走査
+      # 3. 自作コード内に GPL のライセンス告知やヘッダーが残っていないか走査
       - name: Scan Codebase for Copyleft Traces
         run: |
           echo "Scanning for GPL/AGPL text in source files..."
-          if grep -rnEI "(General Public License|GNU AFFERO|GPLv[23])" src/; then
+          # 対象ディレクトリが存在する場合のみ検索（src, app, componentsなどに対応）
+          TARGET_DIR="."
+          [ -d "src" ] && TARGET_DIR="src"
+          
+          if grep -rnEI --exclude-dir={node_modules,.git,.next,dist,build} "(General Public License|GNU AFFERO|GPLv[23])" "$TARGET_DIR"; then
             echo "::error::Suspicious GPL/AGPL header or license notice found in source code!"
             exit 1
           else
-            echo "No GPL copyleft notices detected in src/"
+            echo "No GPL copyleft notices detected in $TARGET_DIR"
           fi
