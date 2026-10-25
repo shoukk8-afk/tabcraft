@@ -354,6 +354,20 @@ class TabCraftLauncher
                         rawPath = "/index.html";
 
                     string rel = rawPath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
+                    if (rel.StartsWith("src" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                        rel.StartsWith("desktop" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                        rel.StartsWith("scripts" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                        rel.StartsWith("node_modules" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                        rel.StartsWith(".", StringComparison.OrdinalIgnoreCase) ||
+                        rel.Equals("package.json", StringComparison.OrdinalIgnoreCase) ||
+                        rel.Equals("package-lock.json", StringComparison.OrdinalIgnoreCase) ||
+                        rel.Equals("vite.config.js", StringComparison.OrdinalIgnoreCase))
+                    {
+                        byte[] notFound = Encoding.UTF8.GetBytes("404 Not Found");
+                        WriteCorsHeader(ns, "404 Not Found", "text/plain; charset=utf-8", notFound.Length, null, reqOrigin);
+                        ns.Write(notFound, 0, notFound.Length);
+                        return;
+                    }
                     string fullPath = Path.GetFullPath(Path.Combine(appRoot, rel));
 
                     if (!fullPath.StartsWith(Path.GetFullPath(appRoot), StringComparison.OrdinalIgnoreCase))

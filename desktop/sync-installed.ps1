@@ -7,12 +7,14 @@ Start-Sleep -Milliseconds 400
 
 $instDir = Join-Path $env:LOCALAPPDATA "Programs\TabCraft"
 New-Item -ItemType Directory -Path $instDir -Force | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $instDir "js") -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $instDir "dist") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $instDir "assets") -Force | Out-Null
 
-Copy-Item "index.html", "styles.css", "manifest.json", "sw.js", "TabCraft.exe" -Destination $instDir -Force
-Copy-Item "js\*" -Destination (Join-Path $instDir "js") -Recurse -Force
+Copy-Item "index.html", "manifest.json", "sw.js", "TabCraft.exe" -Destination $instDir -Force
+Copy-Item "dist\*" -Destination (Join-Path $instDir "dist") -Recurse -Force
 Copy-Item "assets\*" -Destination (Join-Path $instDir "assets") -Recurse -Force
+if (Test-Path (Join-Path $instDir "js")) { Remove-Item (Join-Path $instDir "js") -Recurse -Force -ErrorAction SilentlyContinue }
+if (Test-Path (Join-Path $instDir "styles.css")) { Remove-Item (Join-Path $instDir "styles.css") -Force -ErrorAction SilentlyContinue }
 
 $dlDir = Join-Path $env:USERPROFILE "Downloads"
 if (Test-Path $dlDir) {

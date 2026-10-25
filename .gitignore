@@ -1,3 +1,7 @@
+# Dependencies and unminified source files (kept locally, excluded from public repo)
+node_modules/
+src/
+
 # Temporary browser profiles and debug logs
 desktop/chrome-preview/
 desktop/preview-profile/

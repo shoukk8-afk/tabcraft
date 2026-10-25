@@ -1,0 +1,17 @@
+{
+  "name": "tabcraft",
+  "version": "2.8.0",
+  "private": true,
+  "license": "MIT",
+  "description": "TabCraft — Guitar Sheet Music & Tablature Studio",
+  "scripts": {
+    "dev": "vite",
+    "build": "node scripts/build-prod.mjs",
+    "build:vite": "vite build",
+    "build:desktop": "powershell -ExecutionPolicy Bypass -File desktop/build-desktop.ps1"
+  },
+  "devDependencies": {
+    "terser": "^5.36.0",
+    "vite": "^5.4.11"
+  }
+}
