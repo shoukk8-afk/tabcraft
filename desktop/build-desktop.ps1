@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
@@ -17,7 +17,7 @@ Write-Host "1. Building icon generator and generating icons..."
 & "desktop\MakeIcon.exe" "assets"
 
 Write-Host "2. Building TabCraft.exe (Desktop App Executable + Cloud Sync Server)..."
-& $csc /nologo /codepage:65001 /target:winexe /out:"TabCraft.exe" /win32icon:"assets\icon.ico" /r:"$netDir\System.Windows.Forms.dll" /r:"$netDir\System.Drawing.dll" "desktop\TabCraftLauncher.cs"
+& $csc /nologo /codepage:65001 /target:winexe /out:"TabCraft.exe" /win32icon:"assets\icon.ico" /r:"$netDir\System.Windows.Forms.dll" /r:"$netDir\System.Drawing.dll" /r:"$netDir\System.Web.Extensions.dll" "desktop\TabCraftLauncher.cs"
 
 Write-Host "3. Packaging embedded payload zip for standalone installer..."
 $stageDir = Join-Path $PSScriptRoot "stage"
