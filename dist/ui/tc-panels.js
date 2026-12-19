@@ -56,6 +56,32 @@
     /* dialog box */
     'html.tc-ui #modal-backdrop .modal-card{position:relative;display:flex;flex-direction:column;max-height:calc(100vh - 32px);width:min(600px,calc(100vw - 24px))}',
     'html.tc-ui #modal-backdrop #modal-title{padding-right:40px}',
+    // Dialog forms: one label above each input (the app writes "label text + input" inline).
+    'html.tc-ui #modal-body label:has(> input:not([type=checkbox]):not([type=radio])),html.tc-ui #modal-body label:has(> select),html.tc-ui #modal-body label:has(> textarea){display:flex;flex-direction:column;align-items:stretch;gap:5px;margin:0 0 10px;font-size:12px;font-weight:700;color:var(--tc-text-2,#9aa6ba)}',
+    'html.tc-ui #modal-body label > input:not([type=checkbox]):not([type=radio]),html.tc-ui #modal-body label > select,html.tc-ui #modal-body label > textarea{width:100%;min-width:0;box-sizing:border-box;font-size:14px;font-weight:500}',
+    'html.tc-ui #modal-body > div[style*="grid"] > label{margin-bottom:0}',
+    'html.tc-ui #modal-body > div[style*="grid"]{margin-bottom:10px}',
+    // 新規作成
+    'html.tc-ui #modal-backdrop.tcp-new .modal-card{width:min(600px,calc(100vw - 24px))}',
+    'html.tc-ui .tcp-nf{display:flex;flex-direction:column;gap:10px}',
+    'html.tc-ui .tcp-nf-sec{display:grid;gap:10px 12px;padding:12px 14px 14px;border:1px solid var(--tc-line,#2a3245);border-radius:12px;background:var(--tc-surface-2,#1d2331)}',
+    'html.tc-ui .tcp-nf-sec.c2{grid-template-columns:repeat(2,minmax(0,1fr))}',
+    'html.tc-ui .tcp-nf-sec.c3{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) minmax(0,1fr)}',
+    'html.tc-ui .tcp-nf-t{grid-column:1/-1;font-size:11.5px;font-weight:800;letter-spacing:.04em;color:var(--tc-text-2,#9aa6ba)}',
+    'html.tc-ui .tcp-nf-f{display:flex;flex-direction:column;gap:5px;min-width:0}',
+    'html.tc-ui .tcp-nf-f.wide{grid-column:1/-1}',
+    'html.tc-ui .tcp-nf-f > span{font-size:12px;font-weight:700;color:var(--tc-text-2,#9aa6ba)}',
+    'html.tc-ui .tcp-nf-f > span small{font-weight:500;color:var(--tc-text-3,#6f7a8e);margin-left:4px}',
+    'html.tc-ui .tcp-nf-f > input,html.tc-ui .tcp-nf-f > select,html.tc-ui .tcp-nf-f > .tcp-nf-step{width:100%;min-width:0;box-sizing:border-box;font-size:14px}',
+    'html.tc-ui .tcp-nf-f input#new-score-title{font-size:16px;font-weight:700;padding-top:9px;padding-bottom:9px}',
+    'html.tc-ui .tcp-nf-step{display:flex;gap:4px;align-items:stretch}',
+    'html.tc-ui .tcp-nf-step > input{flex:1;min-width:0;text-align:center}',
+    'html.tc-ui .tcp-nf-step > button{flex:none;min-width:34px;padding:0 8px;margin:0}',
+    'html.tc-ui .tcp-nf-chips{display:flex;flex-wrap:wrap;gap:6px}',
+    'html.tc-ui .tcp-nf-chips > button{margin:0;padding:5px 10px;font-size:12.5px}',
+    'html.tc-ui .tcp-nf-chips > button.on{border-color:var(--tc-accent,#f0a742);color:var(--tc-accent,#f0a742);background:var(--tc-accent-soft,rgba(240,167,66,.12))}',
+    'html.tc-ui .tcp-nf-note{display:flex;gap:8px;align-items:flex-start;font-size:12px;line-height:1.55;color:var(--tc-text-2,#9aa6ba);padding:9px 12px;border-radius:10px;background:var(--tc-info-soft,rgba(80,140,255,.08))}',
+    '@media (max-width:560px){html.tc-ui .tcp-nf-sec.c2,html.tc-ui .tcp-nf-sec.c3{grid-template-columns:1fr 1fr}html.tc-ui .tcp-nf-sec.c3 > .tcp-nf-f:first-of-type{grid-column:1/-1}html.tc-ui .tcp-nf > .tcp-nf-sec:first-child{grid-template-columns:1fr}}',
     'html.tc-ui #modal-backdrop #modal-body{overflow:auto;min-height:0;flex:1 1 auto;padding-right:2px}',
     'html.tc-ui #modal-backdrop .modal-actions{flex:none}',
     '#modal-backdrop .tcp-x{position:absolute;top:12px;right:12px;width:30px;height:30px;padding:0;display:inline-flex;align-items:center;justify-content:center;border-radius:8px}',
@@ -271,6 +297,98 @@
     if (d) setupDisplayDrawer(d);
   }
 
+
+  // 新規作成: regroup the app's inputs (same ids, so the app reads them as before).
+  function layoutNewScore(body) {
+    var title = $('new-score-title');
+    if (!title || body.querySelector('.tcp-nf')) return false;
+    var take = function (id) { return $(id); };
+    var f = function (label, ctrl, cls, small) {
+      if (!ctrl) return null;
+      var w = el('div', 'tcp-nf-f' + (cls ? ' ' + cls : ''));
+      var s = el('span', null, label);
+      if (small) s.appendChild(el('small', null, small));
+      w.appendChild(s);
+      w.appendChild(ctrl);
+      return w;
+    };
+    var sec = function (cls, t, items) {
+      var s = el('div', 'tcp-nf-sec ' + cls);
+      s.appendChild(el('div', 'tcp-nf-t', t));
+      items.forEach(function (x) { if (x) s.appendChild(x); });
+      return s;
+    };
+    var stepper = function (input, step, min, max) {
+      if (!input) return null;
+      var w = el('div', 'tcp-nf-step');
+      var mk = function (txt, d) {
+        var b = el('button', 'btn', txt);
+        b.type = 'button';
+        b.addEventListener('click', function () {
+          var v = parseInt(input.value, 10);
+          if (isNaN(v)) v = min;
+          input.value = String(Math.max(min, Math.min(max, v + d)));
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          paintTempo();
+        });
+        return b;
+      };
+      w.appendChild(mk('−', -step));
+      w.appendChild(input);
+      w.appendChild(mk('＋', step));
+      return w;
+    };
+    var tempo = take('new-score-tempo'), capo = take('new-score-capo');
+    var ctl = {
+      title: title, composer: take('new-score-composer'), folder: take('new-score-folder'),
+      ts: take('new-score-ts'), tuning: take('new-score-tuning'), measures: take('new-score-measures'),
+    };
+    // Quick tempo presets under the BPM box.
+    var chips = el('div', 'tcp-nf-chips');
+    var paintTempo = function () {
+      chips.querySelectorAll('button').forEach(function (b) { b.classList.toggle('on', String(tempo && tempo.value) === b.dataset.v); });
+    };
+    [[70, 'ゆっくり'], [90, ''], [120, '標準'], [140, ''], [170, '速い']].forEach(function (p) {
+      var b = el('button', 'btn', p[0] + (p[1] ? ' ' + p[1] : ''));
+      b.type = 'button';
+      b.dataset.v = String(p[0]);
+      b.addEventListener('click', function () { if (tempo) { tempo.value = String(p[0]); paintTempo(); } });
+      chips.appendChild(b);
+    });
+    if (tempo) tempo.addEventListener('input', paintTempo);
+    var tempoBox = stepper(tempo, 5, 20, 320);
+    var capoBox = stepper(capo, 1, 0, 12);
+    var form = el('div', 'tcp-nf');
+    form.appendChild(sec('c2', '🎵 曲の情報', [
+      f('曲のタイトル', ctl.title, 'wide'),
+      f('作曲者・アーティスト', ctl.composer, null, '任意'),
+      f('保存先フォルダ', ctl.folder),
+    ]));
+    form.appendChild(sec('c2', '🥁 リズム', [
+      f('拍子', ctl.ts),
+      f('テンポ', tempoBox, null, 'BPM'),
+      tempo ? f('よく使うテンポ', chips, 'wide') : null,
+    ]));
+    form.appendChild(sec('c3', '🎸 ギターと長さ', [
+      f('チューニング', ctl.tuning),
+      f('カポ', capoBox, null, 'フレット'),
+      f('はじめの小節数', ctl.measures),
+    ]));
+    var note = el('div', 'tcp-nf-note');
+    note.appendChild(el('span', null, '💾'));
+    note.appendChild(el('span', null, '作成しただけでは保存されません。上の「💾 この端末に保存」(Ctrl+S) を押すと「📚 楽譜ライブラリ」に保存されます。'));
+    form.appendChild(note);
+    // Anything the app added that was not moved stays below, so nothing goes missing.
+    var rest = [];
+    body.querySelectorAll('input,select,textarea,button').forEach(function (x) { if (!form.contains(x)) rest.push(x); });
+    body.innerHTML = '';
+    body.appendChild(form);
+    if (rest.length) { var r = el('div', 'tcp-nf-sec c2'); r.appendChild(el('div', 'tcp-nf-t', 'その他')); rest.forEach(function (x) { r.appendChild(x); }); form.insertBefore(r, note); }
+    paintTempo();
+    setTimeout(function () { try { title.focus(); title.select(); } catch (e) {} }, 30);
+    return true;
+  }
+
   // ───────────────────────── the app's dialog box ─────────────────────────
   var lastTitle = '';
   function setupModal() {
@@ -292,7 +410,10 @@
       var isPrac = t.indexOf('集中練習リスト') >= 0;
       back.classList.toggle('tcp-prac', isPrac);
       back.classList.toggle('tcp-wide', isPrac || t.indexOf('ピッチシフト') >= 0 || t.indexOf('コードネーム') >= 0 || t.indexOf('メモ') >= 0);
-      ok.textContent = isPrac ? '閉じる' : '適用';
+      var isNew = t.indexOf('新しい楽譜を新規作成') >= 0;
+      back.classList.toggle('tcp-new', isNew);
+      if (isNew) layoutNewScore($('modal-body'));
+      ok.textContent = isPrac ? '閉じる' : isNew ? '✨ 作成する' : '適用';
       cancel.textContent = 'キャンセル';
       if (isPrac && t !== lastTitle) setTimeout(function () { var a = $('prac-list-add-new'); if (a) a.focus(); }, 40);
       lastTitle = t;
@@ -300,6 +421,8 @@
     new MutationObserver(shape).observe(back, { attributes: true, attributeFilter: ['class'] });
     new MutationObserver(shape).observe(title, { childList: true, characterData: true, subtree: true });
     back.addEventListener('transitionend', shape);
+    var mb = $('modal-body');
+    if (mb) new MutationObserver(function () { if (back.classList.contains('tcp-new')) layoutNewScore(mb); }).observe(mb, { childList: true });
     shape();
 
     // 集中練習リスト: 🗑 deletes right away in the app; ask once more first (press again within 4 s).
