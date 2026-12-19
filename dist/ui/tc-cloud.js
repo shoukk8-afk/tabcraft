@@ -17,7 +17,7 @@
   var LS_SYNC = 'tabcraft_sync_v3';
   var LS_FALLBACK = 'tabcraft_library_v3_fallback';
   var LS_MIGRATED = 'tabcraft_library_v3_migrated';
-  var REMOTE_API = 'https://tabcraft.vercel.app';
+  var REMOTE_API = 'https://tabcraft-one.vercel.app';
   var PUSH_BATCH_BYTES = 800 * 1024;
   var PUSH_BATCH_DOCS = 150;
   var DEMO_TITLES = ['TabCraft デモ — ギター奏法ショーケース', '陽だまりのアルペジオ (Fingerstyle)'];

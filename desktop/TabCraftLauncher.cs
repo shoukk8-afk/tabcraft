@@ -3,7 +3,7 @@
 // Serves the TabCraft web app from the install folder on http://127.0.0.1:49188 and opens it in an
 // app window (Edge / Chrome "--app" mode with its own profile). Scores are stored by the app itself
 // in that profile's IndexedDB, so this launcher keeps no data of its own. Sync between devices is
-// done by the app through TabCraft's server (https://tabcraft.vercel.app/api/v2).
+// done by the app through TabCraft's server (https://tabcraft-one.vercel.app/api/v2).
 //
 // The port never changes: the browser keeps the app's data per origin, so a different port would
 // look like an empty app.
