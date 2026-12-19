@@ -43,6 +43,7 @@ function finalizeDistAssets() {
   // Ensure dist/ is a 100% self-contained static site directory for Vercel / Netlify / Vite output
   copyRecursiveSync(path.join(ROOT, 'assets'), path.join(DIST_DIR, 'assets'));
   copyRecursiveSync(path.join(ROOT, 'cloud-data'), path.join(DIST_DIR, 'cloud-data'));
+  copyRecursiveSync(path.join(ROOT, 'ui'), path.join(DIST_DIR, 'ui'));
   for (const file of ['manifest.json', 'sw.js', 'TabCraft-Setup.exe']) {
     const srcFile = path.join(ROOT, file);
     if (fs.existsSync(srcFile)) {
@@ -157,6 +158,21 @@ function obfuscateInternalProperties(code) {
   });
 
   return `(function(){'use strict';const _$G={};${out}})();`;
+}
+
+// UI layer (ui/tc-theme.css + ui/tc-enhance.js): new design & extra features loaded on top of the bundle.
+const UI_HEAD_SCRIPT =
+  '<script>(function(){var t="dark",d;try{t=localStorage.getItem("tabcraft_ui_theme_v1")||"dark";d=localStorage.getItem("tabcraft_ui_density_v1")}catch(e){}var r=document.documentElement;if(t!=="light"&&t!=="classic")t="dark";r.setAttribute("data-tc-theme",t);if(t==="classic")r.classList.remove("tc-ui");if(d==="compact")r.classList.add("tc-compact")})();</script>';
+
+function injectUiLayer(html) {
+  if (html.includes('ui/tc-theme.css')) return html;
+  return html
+    .replace(/<html lang="ja">/i, '<html lang="ja" class="tc-ui" data-tc-theme="dark">')
+    .replace(
+      /(<link\s+rel="stylesheet"\s+href="dist\/app\.bundle\.min\.css"\s*\/?>)/i,
+      `$1<link rel="stylesheet" href="ui/tc-theme.css" />${UI_HEAD_SCRIPT}`
+    )
+    .replace(/(<script\s+src="dist\/app\.bundle\.min\.js"><\/script>)/i, '$1<script src="ui/tc-enhance.js"></script>');
 }
 
 function minifyCss(css) {
@@ -340,6 +356,7 @@ async function build() {
       /<script\s+src="js\/model\.js"><\/script>[\s\S]*?<script\s+src="js\/app\.js"><\/script>/i,
       '<script src="dist/app.bundle.min.js"></script>'
     );
+  prodHtml = injectUiLayer(prodHtml);
   const minProdHtml = minifyHtml(prodHtml);
   fs.writeFileSync(path.join(ROOT, 'index.html'), minProdHtml, 'utf8');
 
