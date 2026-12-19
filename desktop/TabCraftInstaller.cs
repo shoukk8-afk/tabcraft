@@ -343,7 +343,7 @@ class TabCraftInstaller : Form
             CreateShortcut(Path.Combine(startMenuDir, "TabCraft.lnk"), exePath, targetDir, icoPath, "ギター専用 直感五線譜＆TAB譜制作アプリ TabCraft");
         }
 
-        // 5. Windows「インストールされているアプリ」レジストリ登録 ＆ クラウド同期サーバー自動起動登録 (HKCU)
+        // 5. Windows「インストールされているアプリ」レジストリ登録 (HKCU)
         try
         {
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\TabCraft"))
@@ -351,7 +351,7 @@ class TabCraftInstaller : Form
                 if (key != null)
                 {
                     key.SetValue("DisplayName", "TabCraft — ギター専用直感スコアエディタ");
-                    key.SetValue("DisplayVersion", "1.3.0");
+                    key.SetValue("DisplayVersion", "3.0.0");
                     key.SetValue("Publisher", "TabCraft Studio");
                     key.SetValue("DisplayIcon", icoPath);
                     key.SetValue("InstallLocation", targetDir);
@@ -360,17 +360,18 @@ class TabCraftInstaller : Form
                     key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
                 }
             }
-            using (RegistryKey runKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+            using (RegistryKey runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
             {
                 if (runKey != null)
                 {
-                    runKey.SetValue("TabCraftCloudSync", "\"" + exePath + "\" --server");
+                    // v3 has no background sync server (the app syncs by itself): remove the old autostart entry.
+                    runKey.DeleteValue("TabCraftCloudSync", false);
                 }
             }
         }
         catch { }
 
-        // 6. バックグラウンド同期サーバーの起動 または アプリ本体の起動
+        // 6. アプリ本体の起動（選択された場合）
         if (File.Exists(exePath))
         {
             try
@@ -378,10 +379,6 @@ class TabCraftInstaller : Form
                 if (launchAfter)
                 {
                     Process.Start(new ProcessStartInfo(exePath) { WorkingDirectory = targetDir, UseShellExecute = true });
-                }
-                else
-                {
-                    Process.Start(new ProcessStartInfo(exePath, "--server") { WorkingDirectory = targetDir, UseShellExecute = true });
                 }
             }
             catch { }

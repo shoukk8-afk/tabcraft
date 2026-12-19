@@ -42,7 +42,6 @@ function copyRecursiveSync(src, dest) {
 function finalizeDistAssets() {
   // Ensure dist/ is a 100% self-contained static site directory for Vercel / Netlify / Vite output
   copyRecursiveSync(path.join(ROOT, 'assets'), path.join(DIST_DIR, 'assets'));
-  copyRecursiveSync(path.join(ROOT, 'cloud-data'), path.join(DIST_DIR, 'cloud-data'));
   copyRecursiveSync(path.join(ROOT, 'ui'), path.join(DIST_DIR, 'ui'));
   for (const file of ['manifest.json', 'sw.js', 'TabCraft-Setup.exe']) {
     const srcFile = path.join(ROOT, file);
@@ -165,14 +164,37 @@ const UI_HEAD_SCRIPT =
   '<script>(function(){var t="dark",d;try{t=localStorage.getItem("tabcraft_ui_theme_v1")||"dark";d=localStorage.getItem("tabcraft_ui_density_v1")}catch(e){}var r=document.documentElement;if(t!=="light"&&t!=="classic")t="dark";r.setAttribute("data-tc-theme",t);if(t==="classic")r.classList.remove("tc-ui");if(d==="compact")r.classList.add("tc-compact")})();</script>';
 
 function injectUiLayer(html) {
-  if (html.includes('ui/tc-theme.css')) return html;
-  return html
-    .replace(/<html lang="ja">/i, '<html lang="ja" class="tc-ui" data-tc-theme="dark">')
-    .replace(
-      /(<link\s+rel="stylesheet"\s+href="dist\/app\.bundle\.min\.css"\s*\/?>)/i,
-      `$1<link rel="stylesheet" href="ui/tc-theme.css" />${UI_HEAD_SCRIPT}`
-    )
-    .replace(/(<script\s+src="dist\/app\.bundle\.min\.js"><\/script>)/i, '$1<script src="ui/tc-enhance.js"></script>');
+  // The old desktop mirror file is no longer used (scores live in the app's own database now).
+  let out = html.replace(/<script\s+src="cloud-data\/cloud-sync\.js"><\/script>/i, '');
+  if (!out.includes('ui/tc-theme.css')) {
+    out = out
+      .replace(/<html lang="ja">/i, '<html lang="ja" class="tc-ui" data-tc-theme="dark">')
+      .replace(
+        /(<link\s+rel="stylesheet"\s+href="dist\/app\.bundle\.min\.css"\s*\/?>)/i,
+        `$1<link rel="stylesheet" href="ui/tc-theme.css" />${UI_HEAD_SCRIPT}`
+      );
+  }
+  const bundleTag = /(<script\s+src="dist\/app\.bundle\.min\.js"><\/script>)/i;
+  // Storage & sync layer must load before the bundle (the bundle calls its hook while starting up).
+  if (!out.includes('ui/tc-cloud.js')) out = out.replace(bundleTag, '<script src="ui/tc-cloud.js"></script>$1');
+  if (!out.includes('ui/tc-enhance.js')) out = out.replace(bundleTag, '$1<script src="ui/tc-enhance.js"></script>');
+  if (!out.includes('ui/tc-sync-ui.js')) {
+    out = out.replace(
+      /(<script\s+src="ui\/tc-enhance\.js"><\/script>)/i,
+      '$1<script src="ui/vendor/qrcode.min.js"></script><script src="ui/tc-sync-ui.js"></script>'
+    );
+  }
+  return out;
+}
+
+// ui/tc-cloud.js replaces the bundle's storage functions (scores in IndexedDB + sync through /api/v2).
+// The bundle hands its Cloud object to window.__TC_CLOUD_INIT__ when it creates it.
+function applyCloudHook(js) {
+  if (js.includes('__TC_CLOUD_INIT__')) return js;
+  const re = /([A-Za-z_$][\w$]*)\.Cloud=\{\}/g;
+  const hits = js.match(re) || [];
+  if (hits.length !== 1) throw new Error(`[TabCraft Build] expected one "X.Cloud={}" in the bundle, found ${hits.length}`);
+  return js.replace(re, '$1.Cloud=(window.__TC_CLOUD_INIT__?window.__TC_CLOUD_INIT__($1):{})');
 }
 
 function minifyCss(css) {
@@ -295,6 +317,10 @@ async function build() {
   if (!hasLocalSources) {
     // Cloud CI environment (e.g., Vercel) where `src/` is intentionally excluded from Git for obfuscation:
     // Use the pre-built obfuscated bundle committed to `dist/` and ensure `dist/` has all static assets.
+    const bundlePath = path.join(DIST_DIR, 'app.bundle.min.js');
+    const bundle = fs.readFileSync(bundlePath, 'utf8');
+    const hooked = applyCloudHook(bundle);
+    if (hooked !== bundle) fs.writeFileSync(bundlePath, hooked, 'utf8');
     finalizeDistAssets();
     console.log('[TabCraft Build] CI mode: Verified pre-built obfuscated bundle in dist/');
     return;
@@ -339,6 +365,7 @@ async function build() {
     minifiedJs = fallbackMinifyJs(obfuscatedPre);
   }
 
+  minifiedJs = applyCloudHook(minifiedJs);
   const bundleJsPath = path.join(DIST_DIR, 'app.bundle.min.js');
   fs.writeFileSync(bundleJsPath, minifiedJs, 'utf8');
 

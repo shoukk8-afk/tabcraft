@@ -8,7 +8,9 @@
     "dev": "vite",
     "build": "node scripts/build-prod.mjs",
     "build:vite": "vite build",
-    "build:desktop": "powershell -ExecutionPolicy Bypass -File desktop/build-desktop.ps1"
+    "build:desktop": "powershell -ExecutionPolicy Bypass -File desktop/build-desktop.ps1",
+    "serve": "node scripts/dev-server.mjs",
+    "test": "node --test \"tests/**/*.test.mjs\""
   },
   "devDependencies": {
     "terser": "^5.36.0",

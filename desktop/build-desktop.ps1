@@ -16,8 +16,8 @@ Write-Host "1. Building icon generator and generating icons..."
 & $csc /nologo /codepage:65001 /target:exe /out:"desktop\MakeIcon.exe" /r:"$netDir\System.Drawing.dll" "desktop\MakeIcon.cs"
 & "desktop\MakeIcon.exe" "assets"
 
-Write-Host "2. Building TabCraft.exe (Desktop App Executable + Cloud Sync Server)..."
-& $csc /nologo /codepage:65001 /target:winexe /out:"TabCraft.exe" /win32icon:"assets\icon.ico" /r:"$netDir\System.Windows.Forms.dll" /r:"$netDir\System.Drawing.dll" /r:"$netDir\System.Web.Extensions.dll" "desktop\TabCraftLauncher.cs"
+Write-Host "2. Building TabCraft.exe (desktop app launcher)..."
+& $csc /nologo /codepage:65001 /target:winexe /out:"TabCraft.exe" /win32icon:"assets\icon.ico" /r:"$netDir\System.Windows.Forms.dll" /r:"$netDir\System.Drawing.dll" "desktop\TabCraftLauncher.cs"
 
 Write-Host "3. Packaging embedded payload zip for standalone installer..."
 $stageDir = Join-Path $PSScriptRoot "stage"
@@ -27,17 +27,15 @@ if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 New-Item -ItemType Directory -Path $stageDir | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $stageDir "dist") | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $stageDir "assets") | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $stageDir "cloud-data") | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $stageDir "ui") | Out-Null
 
 Copy-Item "index.html", "manifest.json", "sw.js", "TabCraft.exe" -Destination $stageDir -Force
 Copy-Item "dist\*" -Destination (Join-Path $stageDir "dist") -Recurse -Force
 Copy-Item "assets\*" -Destination (Join-Path $stageDir "assets") -Recurse -Force
+Copy-Item "ui\*" -Destination (Join-Path $stageDir "ui") -Recurse -Force
 
-# 公開配布用パッケージ・ソースフォルダには個人の楽譜データを一切含めず、初期状態の空オブジェクトのみを同梱
-New-Item -ItemType Directory -Path "cloud-data" -Force | Out-Null
-Set-Content -Path "cloud-data\cloud-sync.js" -Value "window.__TABCRAFT_SHARED_CLOUD__ = {};" -Encoding UTF8
-Remove-Item "cloud-data\cloud-store.json" -Force -ErrorAction SilentlyContinue
-Set-Content -Path (Join-Path $stageDir "cloud-data\cloud-sync.js") -Value "window.__TABCRAFT_SHARED_CLOUD__ = {};" -Encoding UTF8
+# Scores are kept by the app in its own database (IndexedDB of the app window's profile), never in the
+# install folder, so the package holds no user data.
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $zipPath)
@@ -63,9 +61,12 @@ if (Test-Path $instDir) {
     Write-Host "5. Syncing updated files to installed app directory ($instDir)..."
     New-Item -ItemType Directory -Path (Join-Path $instDir "dist") -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $instDir "assets") -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $instDir "ui") -Force | Out-Null
     Copy-Item "index.html", "manifest.json", "sw.js", "TabCraft.exe" -Destination $instDir -Force
     Copy-Item "dist\*" -Destination (Join-Path $instDir "dist") -Recurse -Force
     Copy-Item "assets\*" -Destination (Join-Path $instDir "assets") -Recurse -Force
+    Copy-Item "ui\*" -Destination (Join-Path $instDir "ui") -Recurse -Force
+    if (Test-Path (Join-Path $instDir "cloud-data")) { Remove-Item (Join-Path $instDir "cloud-data") -Recurse -Force -ErrorAction SilentlyContinue }
     if (Test-Path (Join-Path $instDir "js")) { Remove-Item (Join-Path $instDir "js") -Recurse -Force -ErrorAction SilentlyContinue }
     if (Test-Path (Join-Path $instDir "styles.css")) { Remove-Item (Join-Path $instDir "styles.css") -Force -ErrorAction SilentlyContinue }
   } catch {
