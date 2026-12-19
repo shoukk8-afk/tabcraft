@@ -63,6 +63,7 @@ npm test             # API テスト（Redis の環境変数があれば Redis �
 - `ui/tc-cloud.js` … 端末内データベース・同期エンジン・旧データの移行。バンドルの `Cloud` オブジェクトを差し替えます（`scripts/build-prod.mjs` の `applyCloudHook`）。
 - `ui/tc-sync-ui.js` … 「☁ 同期」画面と共有画面
 - `ui/tc-library.js` … 楽譜ライブラリ（保存した楽譜の一覧）の画面。古い一覧画面は非表示のまま残し、各操作はその画面のボタンを押して実行する（開く・保存・書き出し・フォルダ操作の動きは元のまま）
+- `ui/tc-panels.js` … 左のツールパネルのボタンのグループ分け、「ファイル・出力」「表示・設定」のドロップダウン、ダイアログ（✕ボタン・集中練習リストの削除確認）。ボタンは id のまま移動・名前変更するだけで、押したときの動きはアプリ本体のまま
 - `ui/vendor/qrcode.min.js` … QR コード生成（qrcode-generator, MIT）
 - `api/_lib/store.js` … 保存先（Upstash Redis / ローカルファイル）
 - `desktop/TabCraftLauncher.cs` … デスクトップ版ランチャー（ポート 49188 固定で配信し、アプリウィンドウを開くだけ。ウィンドウを閉じると自動終了）
