@@ -326,6 +326,7 @@
   }
 
   var syncing = null;
+  var followUp = null;
   var syncTimer = null;
   var retryDelay = 0;
   function scheduleSync(delay) {
@@ -335,7 +336,12 @@
   }
   function syncNow() {
     if (!sync) return Promise.resolve({ ok: false, reason: 'not-linked' });
-    if (syncing) return syncing;
+    // A request made while a sync is running gets one more run afterwards, so it also picks up
+    // what changed on the server (or locally) after the running one started.
+    if (syncing) {
+      if (!followUp) followUp = syncing.then(function () { followUp = null; return syncNow(); });
+      return followUp;
+    }
     syncing = (async function () {
       await ready;
       setStatus({ state: 'syncing', error: null });
@@ -483,6 +489,11 @@
     },
     fetchShare: function (id) { return api('GET', '/api/v2/share?id=' + encodeURIComponent(id), undefined, false); },
     serverHealth: function () { return api('GET', '/api/health', undefined, false); },
+    // Sync state of one score/folder: { dirty: not yet sent to the server, error: refused by it }.
+    docState: function (kind, id) {
+      var r = docs.get((kind === 'folder' ? 'f:' : 's:') + id);
+      return r ? { dirty: !!r.dirty, error: r.syncError || '' } : null;
+    },
     localStats: function () {
       var s = 0, f = 0, bytes = 0;
       docs.forEach(function (r) { if (r.deleted) return; if (r.id[0] === 's') s++; else f++; });
