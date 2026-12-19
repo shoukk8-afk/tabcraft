@@ -184,6 +184,9 @@ function injectUiLayer(html) {
       '$1<script src="ui/vendor/qrcode.min.js"></script><script src="ui/tc-sync-ui.js"></script>'
     );
   }
+  if (!out.includes('ui/tc-library.js')) {
+    out = out.replace(/(<script\s+src="ui\/tc-sync-ui\.js"><\/script>)/i, '$1<script src="ui/tc-library.js"></script>');
+  }
   return out;
 }
 
