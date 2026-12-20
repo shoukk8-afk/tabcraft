@@ -674,40 +674,44 @@
   }
 
   // The app's note filter closes down to about 1.6× the note's pitch to imitate a dulling string.
-  // Recorded notes already dull by themselves, so for them that filter is opened up: the filter the
-  // app gets reads its frequency automation from a stand-in, multiplied ×6 before the real filter.
+  // Recorded notes already dull by themselves, so for them that filter is opened up: every frequency
+  // the app sets on it is multiplied ×6. (This is done on the automation calls themselves: an earlier
+  // version drove the cutoff from a source node at audio rate, which made the browser recompute the
+  // filter on every sample and, note after note, overloaded the audio thread until playback broke up.)
   function makeOpenedFilter(ctx, voice) {
     var f = Native.prototype.createBiquadFilter.call(ctx);
-    var realFreq = f.frequency;
-    var carrier = ctx.createConstantSource();
-    carrier.offset.value = 350;
-    var k = ctx.createGain(); k.gain.value = 6;
-    realFreq.value = 0;
-    carrier.connect(k); k.connect(realFreq);
-    try { carrier.start(); } catch (e) {}
-    Object.defineProperty(f, 'frequency', { configurable: true, value: carrier.offset });
-    voice._filterCarrier = carrier;
-    watchFilter(ctx, voice, carrier.offset);
+    voice._opened = true;
+    watchFilter(ctx, voice, f.frequency, 6);
+    f.frequency.value = 350 * 6;
     return f;
   }
   // The string model keeps the app's filter as it is; only its envelope is taken over.
   function makeWatchedFilter(ctx, voice) {
     var f = Native.prototype.createBiquadFilter.call(ctx);
     voice._watched = true;
-    watchFilter(ctx, voice, f.frequency);
+    watchFilter(ctx, voice, f.frequency, 1);
     return f;
   }
-  function watchFilter(ctx, voice, param) {
+  function watchFilter(ctx, voice, param, scale) {
     // A palm-muted note is the only one whose filter closes 0.12 s after the pick: note it, so the
     // chug can be held until the next pick (see _applyStop).
     var t0 = null, AP = AudioParam.prototype;
-    param.setValueAtTime = function (v, t) { if (t0 == null) t0 = t; return AP.setValueAtTime.call(param, v, t); };
+    if (scale !== 1) {
+      Object.defineProperty(param, 'value', {
+        configurable: true,
+        get: function () { return Object.getOwnPropertyDescriptor(AP, 'value').get.call(param) / scale; },
+        set: function (v) { Object.getOwnPropertyDescriptor(AP, 'value').set.call(param, v * scale); }
+      });
+      param.linearRampToValueAtTime = function (v, t) { return AP.linearRampToValueAtTime.call(param, v * scale, t); };
+      param.setTargetAtTime = function (v, t, tc) { return AP.setTargetAtTime.call(param, v * scale, t, tc); };
+    }
+    param.setValueAtTime = function (v, t) { if (t0 == null) t0 = t; return AP.setValueAtTime.call(param, v * scale, t); };
     param.exponentialRampToValueAtTime = function (v, t) {
       if (voice._pm == null && t0 != null) voice._pm = Math.abs(t - t0 - 0.12) < 1e-4;
       // the string model through the app's muted-note filter (down to ~260 Hz) all but vanished
       // behind the drive's low cut: keep a muted chug's body (~800 Hz and up) audible
       if (voice._pm && voice._watched) v = Math.max(v, 800);
-      return AP.exponentialRampToValueAtTime.call(param, v, t);
+      return AP.exponentialRampToValueAtTime.call(param, v * scale, t);
     };
     // the app creates three gains after this filter; the third is the note's volume envelope
     ctx._tcEnvVoice = voice; ctx._tcEnvCount = 0;
@@ -722,7 +726,7 @@
   // by the time the app stops it.
   function takeEnvelope(gainNode, voice) {
     var param = gainNode.gain, events = [];
-    voice._env = { param: param, events: events };
+    voice._env = { param: param, events: events, node: gainNode };
     ['setValueAtTime', 'linearRampToValueAtTime', 'exponentialRampToValueAtTime'].forEach(function (m) {
       param[m] = function (v, t) { events.push({ m: m, v: v, t: t }); return param; };
     });
@@ -763,7 +767,7 @@
   function pendingVoice(ctx) {
     var p = ctx._tcLastOsc;
     for (var i = 0; p && i < 4; i++, p = p._prev) {
-      if (p._type === 'triangle' && p._next && p._next._type === 'sawtooth' && !p._mode && !p._filterCarrier && !p._watched) return p;
+      if (p._type === 'triangle' && p._next && p._next._type === 'sawtooth' && !p._mode && !p._opened && !p._watched) return p;
     }
     return null;
   }
@@ -790,6 +794,12 @@
     this._prev = prev; this._next = null;
     if (prev) prev._next = this;
     ctx._tcLastOsc = this;
+    // Only the last few are ever looked at (pairing a note's two oscillators). Cut the chain behind
+    // them: otherwise every note ever played stayed reachable from the context, and with it the
+    // app's nodes for that note (through the envelope this script keeps a hold of), which stayed
+    // connected and were processed for good. The load grew with every note until the sound broke up.
+    for (var q = this, i = 0; q && i < 6; i++) q = q._prev;
+    if (q) { q._prev = null; if (q._next) q._next._prev = null; }
   }
   Object.defineProperty(OscProxy.prototype, 'type', {
     get: function () { return this._type; },
@@ -809,7 +819,13 @@
     if (this._type === 'triangle' && this._next && this._next._type === 'sawtooth') this._mode = voiceKind(ctx) || 'osc';
     else if (this._type === 'sawtooth' && this._prev && this._prev._type === 'triangle' && (this._prev._mode === 'string' || this._prev._mode === 'sample')) this._mode = 'mute';
     else this._mode = 'osc';
-    if (this._mode === 'mute') return;
+    if (this._mode === 'mute') {
+      // Chrome keeps a source node that was never started alive, with everything it is connected
+      // to: the app's filter and gains for this note would go on being processed for good, so every
+      // note added load until the audio broke up. Start and end it at once.
+      try { this._carrier.start(when); this._carrier.stop(when); } catch (e) {}
+      return;
+    }
     try { this._carrier.start(); } catch (e) {}
     if (this._mode === 'sample') {
       try {
@@ -892,7 +908,23 @@
       else if (this._mode === 'osc' || this._mode === 'sample') this._node.stop(t);
       if (this._mode !== 'mute') this._carrier.stop(t + 0.05);
     } catch (e) {}
-    try { if (this._filterCarrier) this._filterCarrier.stop(t + 0.1); } catch (e) {}
+    if (env && env.node) this._scheduleRelease();
+  };
+  // Once a note is over, unplug its envelope (the last of the app's nodes for the note) from the
+  // mix. Left connected, a finished note's nodes are still processed until the browser gets round
+  // to collecting them, and in long fast passages that load piled up until the sound broke up.
+  OscProxy.prototype._scheduleRelease = function () {
+    var self = this;
+    if (this._releaseTimer) clearTimeout(this._releaseTimer);
+    var wait = Math.max(0, this._stopAt - this.context.currentTime) + 0.25;
+    this._releaseTimer = setTimeout(function () {
+      self._releaseTimer = null;
+      if (self.context.currentTime < self._stopAt + 0.1) { self._scheduleRelease(); return; }
+      var env = self._env;
+      try { if (env && env.node) env.node.disconnect(); } catch (e) {}
+      try { self._out.disconnect(); } catch (e) {}
+      if (env) env.node = null;
+    }, wait * 1000);
   };
 
   // ───────────────────────── AudioContext hook ─────────────────────────
