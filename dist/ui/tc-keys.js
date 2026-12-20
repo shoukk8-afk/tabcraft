@@ -10,7 +10,8 @@
  *     during that wait now finishes the wait first, so the cursor no longer jumps a beat
  *     on its own a moment later.
  *   - Off-screen score pages skip rendering, so adding measures and entering notes stay quick
- *     in long scores.
+ *     in long scores. Each page keeps its real height while skipped, so deleting, duplicating or
+ *     pasting measures no longer makes the score jump.
  * Every action goes through the app's own buttons and keys, so undo and saving work as before.
  */
 (function () {
@@ -27,6 +28,41 @@
     '#score-pages > .score-page{content-visibility:auto;contain-intrinsic-size:auto 1400px}' +
     '@media print{#score-pages > .score-page{content-visibility:visible}}';
   (document.head || document.documentElement).appendChild(css);
+
+  // The app rebuilds every page after each edit (deleting, duplicating, pasting...). A new page
+  // that is off screen has never been drawn, so it took the 1400px placeholder height while a real
+  // page is taller (about 1520px). Every page above the screen then shrank and the score jumped up.
+  // Give each page its real height (page width × the SVG's height/width) as its placeholder.
+  function sizePages() {
+    var host = $('score-pages');
+    if (!host) return;
+    var pages = host.children;
+    for (var i = 0; i < pages.length; i++) {
+      var pg = pages[i];
+      if (!pg.classList || !pg.classList.contains('score-page')) continue;
+      var svg = pg.querySelector('svg');
+      var vb = svg && svg.viewBox && svg.viewBox.baseVal;
+      var w = pg.getBoundingClientRect().width;
+      if (!vb || !vb.width || !vb.height || !w) continue;
+      var size = 'auto ' + w.toFixed(2) + 'px ' + (w * vb.height / vb.width).toFixed(2) + 'px';
+      if (pg.style.containIntrinsicSize !== size) pg.style.containIntrinsicSize = size;
+    }
+  }
+  function watchPages() {
+    var host = $('score-pages');
+    if (!host || host.__tcSized) return;
+    host.__tcSized = true;
+    // Runs right after the app replaces the pages, before the browser draws them.
+    new MutationObserver(sizePages).observe(host, { childList: true });
+    var resizeTimer = null;
+    window.addEventListener('resize', function () {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(sizePages, 100);
+    });
+    sizePages();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchPages);
+  else watchPages();
 
   function editingAllowed(e) {
     var t = e.target, tag = t && t.tagName;
