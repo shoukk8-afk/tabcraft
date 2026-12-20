@@ -7,8 +7,9 @@
  * 差し替えた AudioContext は `destination` (スピーカー) の代わりにエフェクトチェーンの入口を返すので、
  * アプリの再生音 (通常再生・ループ・集中練習) はすべて次の順でエフェクトを通ってから鳴ります。
  *
- *   コンプレッサー → ドライブ (オーバードライブ / ディストーション / メタル / ファズ)
- *   → アンプEQ → キャビネット → コーラス → ディレイ → リバーブ → マスター音量 → スピーカー
+ *   コンプレッサー → ドライブ (Clean / Classic Dist / Blues Drive / Metal / Fuzz)
+ *   → アンプEQ → キャビネット → グラフィックEQ (9バンド) → コーラス → ディレイ → リバーブ
+ *   → マスター音量 → スピーカー
  *
  * 画面: 再生バーの「🎛 音色」ボタンでペダルボードを開き、プリセットの選択、
  * 各エフェクトの ON/OFF とつまみ (ドラッグ / ホイール / 矢印キー / ダブルクリックで初期値) を調整できます。
@@ -38,9 +39,11 @@
   var DEFAULTS = {
     on: true,
     comp: { on: false, sustain: 40, level: 50 },
-    drive: { on: false, type: 'od', gain: 50, tone: 55, level: 50 },
+    drive: { on: false, type: 'blues', gain: 40, tone: 50, level: 55 },
     amp: { on: true, bass: 50, mid: 50, treble: 50 },
     cab: { on: false },
+    // graphic EQ: band gains and output level in dB (−12…+12, 0.5 dB steps)
+    eq: { on: false, level: 0, b0: 0, b1: 0, b2: 0, b3: 0, b4: 0, b5: 0, b6: 0, b7: 0, b8: 0 },
     chorus: { on: false, rate: 30, depth: 45, mix: 45 },
     delay: { on: false, time: 35, feedback: 30, mix: 25 },
     reverb: { on: false, decay: 35, mix: 22 },
@@ -69,12 +72,12 @@
   var PRESETS = [
     P('クリーン', '✨', { comp: { on: true, sustain: 35 }, reverb: { on: true, decay: 30, mix: 18 } }),
     P('ジャズ', '🎷', { amp: { bass: 62, mid: 52, treble: 30 }, cab: { on: true }, reverb: { on: true, decay: 30, mix: 15 } }),
-    P('クランチ', '🔸', { drive: { on: true, type: 'od', gain: 32, tone: 55, level: 55 }, amp: { bass: 52, mid: 58, treble: 55 }, cab: { on: true }, reverb: { on: true, decay: 25, mix: 14 } }),
-    P('オーバードライブ', '🟠', { drive: { on: true, type: 'od', gain: 62, tone: 58, level: 52 }, amp: { bass: 55, mid: 60, treble: 55 }, cab: { on: true }, reverb: { on: true, decay: 28, mix: 15 } }),
-    P('ディストーション', '🔥', { drive: { on: true, type: 'ds', gain: 65, tone: 55, level: 50 }, amp: { bass: 58, mid: 45, treble: 58 }, cab: { on: true }, reverb: { on: true, decay: 25, mix: 12 } }),
+    P('クランチ', '🔸', { drive: { on: true, type: 'blues', gain: 32, tone: 55, level: 55 }, amp: { bass: 52, mid: 58, treble: 55 }, cab: { on: true }, reverb: { on: true, decay: 25, mix: 14 } }),
+    P('オーバードライブ', '🟠', { drive: { on: true, type: 'blues', gain: 62, tone: 58, level: 52 }, amp: { bass: 55, mid: 60, treble: 55 }, cab: { on: true }, reverb: { on: true, decay: 28, mix: 15 } }),
+    P('ディストーション', '🔥', { drive: { on: true, type: 'classic', gain: 65, tone: 55, level: 50 }, amp: { bass: 58, mid: 45, treble: 58 }, cab: { on: true }, reverb: { on: true, decay: 25, mix: 12 } }),
     P('メタル', '🤘', { comp: { on: true, sustain: 30 }, drive: { on: true, type: 'metal', gain: 80, tone: 60, level: 48 }, amp: { bass: 66, mid: 34, treble: 64 }, cab: { on: true }, reverb: { on: true, decay: 20, mix: 10 } }),
     P('ファズ', '🌀', { drive: { on: true, type: 'fuzz', gain: 72, tone: 45, level: 48 }, amp: { bass: 60, mid: 50, treble: 48 }, cab: { on: true } }),
-    P('リード (ソロ)', '🎸', { comp: { on: true, sustain: 55 }, drive: { on: true, type: 'ds', gain: 72, tone: 62, level: 52 }, amp: { bass: 52, mid: 62, treble: 58 }, cab: { on: true }, delay: { on: true, time: 38, feedback: 32, mix: 24 }, reverb: { on: true, decay: 45, mix: 24 } }),
+    P('リード (ソロ)', '🎸', { comp: { on: true, sustain: 55 }, drive: { on: true, type: 'classic', gain: 72, tone: 62, level: 52 }, amp: { bass: 52, mid: 62, treble: 58 }, cab: { on: true }, delay: { on: true, time: 38, feedback: 32, mix: 24 }, reverb: { on: true, decay: 45, mix: 24 } }),
     P('アンビエント', '🌌', { comp: { on: true, sustain: 50 }, chorus: { on: true, rate: 22, depth: 55, mix: 50 }, delay: { on: true, time: 55, feedback: 48, mix: 34 }, reverb: { on: true, decay: 80, mix: 45 } }),
     P('80s コーラス', '💿', { comp: { on: true, sustain: 45 }, chorus: { on: true, rate: 35, depth: 60, mix: 55 }, amp: { treble: 60 }, reverb: { on: true, decay: 40, mix: 22 } })
   ];
@@ -84,7 +87,14 @@
 
   var saved = null;
   try { saved = JSON.parse(lsGet(STORE_KEY) || 'null'); } catch (e) { saved = null; }
-  var state = merge(DEFAULTS, saved && saved.settings);
+  // drive modes were renamed: od → Blues Drive, ds → Classic Dist
+  function migrate(st) {
+    var t = st.drive.type, map = { od: 'blues', ds: 'classic' };
+    if (map[t]) st.drive.type = map[t];
+    if (['clean', 'classic', 'blues', 'metal', 'fuzz'].indexOf(st.drive.type) < 0) st.drive.type = 'blues';
+    return st;
+  }
+  var state = migrate(merge(DEFAULTS, saved && saved.settings));
   var currentPreset = saved && typeof saved.preset === 'string' ? saved.preset : 'クリーン';
   if (!saved) state = clone(PRESETS[0].settings);
 
@@ -92,7 +102,7 @@
   try {
     var up = JSON.parse(lsGet(USER_PRESETS_KEY) || '[]');
     if (Array.isArray(up)) userPresets = up.filter(function (p) { return p && typeof p.name === 'string'; })
-      .map(function (p) { return { name: p.name.slice(0, 24), icon: '⭐', settings: merge(DEFAULTS, p.settings), user: true }; });
+      .map(function (p) { return { name: p.name.slice(0, 24), icon: '⭐', settings: migrate(merge(DEFAULTS, p.settings)), user: true }; });
   } catch (e) {}
 
   var saveTimer = 0;
@@ -129,11 +139,13 @@
       if (type === 'stage1') {
         // gentle preamp stage: clean for small signals, rounds off peaks
         y = Math.tanh(1.6 * x) / Math.tanh(1.6);
-      } else if (type === 'od') {
-        // soft, slightly asymmetric tube-like clipping
-        y = x >= 0 ? Math.tanh(3 * x) / Math.tanh(3) : Math.tanh(2.4 * x) / Math.tanh(2.4) * 0.92;
-      } else if (type === 'ds') {
-        y = Math.sign(x) * (1 - Math.exp(-5 * Math.abs(x))) / (1 - Math.exp(-5));
+      } else if (type === 'blues') {
+        // soft clipping: smooth tanh, a little asymmetric (adds even harmonics like a tube)
+        y = x >= 0 ? Math.tanh(2.2 * x) / Math.tanh(2.2) : Math.tanh(1.9 * x) / Math.tanh(2.2);
+      } else if (type === 'classic') {
+        // hard clipping: linear up to the rail, then a sharp (barely rounded) corner
+        var h = 2 * x;
+        y = h / Math.pow(1 + Math.pow(Math.abs(h), 8), 1 / 8);
       } else if (type === 'metal') {
         y = Math.atan(9 * x) / Math.atan(9);
       } else { // fuzz: nearly square
@@ -147,13 +159,33 @@
   var CURVES = {};
   function curve(type) { return CURVES[type] || (CURVES[type] = makeCurve(type)); }
 
-  // Per drive type: gain range, input high-pass, mid hump, output trim.
+  // Drive modes. For the clipping modes: gain range of the Drive knob, input high-pass, mid hump
+  // before clipping, mid scoop after it, the low-pass that Tone moves (its value at Tone 50), output
+  // trim. `defaults` are the knob positions set when the mode is chosen.
   var DRIVE_TYPES = {
-    od: { label: 'オーバードライブ', short: 'OD', gainMin: 1.5, gainMax: 40, hpf: 180, split: 0.35, tight: 90, humpDb: 6, humpF: 750, scoopDb: 0, trim: 0.36 },
-    ds: { label: 'ディストーション', short: 'DIST', gainMin: 4, gainMax: 120, hpf: 90, split: 0.5, tight: 110, humpDb: 2, humpF: 900, scoopDb: 0, trim: 0.26 },
-    metal: { label: 'メタル', short: 'METAL', gainMin: 10, gainMax: 260, hpf: 160, split: 0.5, tight: 170, humpDb: 0, humpF: 900, scoopDb: -8, trim: 0.23 },
-    fuzz: { label: 'ファズ', short: 'FUZZ', gainMin: 6, gainMax: 200, hpf: 45, split: 0.6, tight: 50, humpDb: -3, humpF: 800, scoopDb: 0, trim: 0.24 }
+    clean: { label: 'Clean — 歪ませず、ごく軽いコンプだけ (Drive = コンプの深さ、Tone = 高音/低音のバランス)', short: 'Clean', clean: true, trim: 1.2,
+      defaults: { gain: 30, tone: 50, level: 50 } },
+    classic: { label: 'Classic Dist — ハードクリップ寄りの硬い歪み。150Hz 以下を少し削ってから歪ませ、700Hz 付近を少し削って 4.2kHz で高域をカット', short: 'Classic Dist',
+      gainMin: 3, gainMax: 150, hpf: 150, hpfQ: 0.5, split: 0.4, tight: 120, humpDb: 0, humpF: 900, scoopF: 700, scoopQ: 0.9, scoopDb: -5, lp: 4200, trim: 0.26,
+      defaults: { gain: 60, tone: 50, level: 50 } },
+    blues: { label: 'Blues Drive — tanh 系のなめらかな歪み。中音域は削らず自然に残し、4.5kHz で高域をカット', short: 'Blues Drive',
+      gainMin: 1.2, gainMax: 24, hpf: 60, hpfQ: 0.6, split: 0, tight: 60, humpDb: 1.5, humpF: 800, scoopF: 700, scoopQ: 0.9, scoopDb: 0, lp: 4500, trim: 0.27,
+      defaults: { gain: 40, tone: 50, level: 55 } },
+    metal: { label: 'Metal — 深く硬い歪み、ミッドを大きく削る', short: 'Metal',
+      gainMin: 10, gainMax: 260, hpf: 160, hpfQ: 0.7, split: 0.5, tight: 170, humpDb: 0, humpF: 900, scoopF: 520, scoopQ: 0.8, scoopDb: -8, lp: 5200, trim: 0.32,
+      defaults: { gain: 80, tone: 55, level: 48 } },
+    fuzz: { label: 'Fuzz — 矩形波に近い太い歪み', short: 'Fuzz',
+      gainMin: 6, gainMax: 200, hpf: 45, hpfQ: 0.7, split: 0.6, tight: 50, humpDb: -3, humpF: 800, scoopF: 520, scoopQ: 0.8, scoopDb: 0, lp: 3800, trim: 0.26,
+      defaults: { gain: 72, tone: 45, level: 48 } }
   };
+  // Tone on the clipping modes: the low-pass cutoff, from about ÷2.3 to ×2.3 of the mode's value.
+  function toneCutoff(dt, tone) { return dt.lp * Math.pow(2, (tone - 50) / 50 * 1.2); }
+  // Tone on Clean: tilt EQ around 800 Hz, ±6 dB.
+  function toneTilt(tone) { return (tone - 50) / 50 * 6; }
+
+  // Graphic EQ bands (octaves), peaking filters.
+  var EQ_FREQS = [63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+  var EQ_Q = 1.4;
 
   // A section that can be switched on and off without clicks: in → dry → out, in → [effect] → wet → out.
   function makeStage(ctx, mixMode) {
@@ -211,7 +243,7 @@
 
     // drive
     c.drive = makeStage(ctx, false);
-    c.dHpf = biquad(ctx, 'highpass', 120, 0.7);
+    c.dHpf = biquad(ctx, 'highpass', 120, 0.7);  // clipping modes
     c.dHump = biquad(ctx, 'peaking', 750, 0.9, 0);
     // two gain stages like a real amp: a soft preamp stage, filtering between, then the main clipper
     c.dPre1 = ctx.createGain();
@@ -225,11 +257,22 @@
     c.dShaper.oversample = '4x';
     c.dDc = biquad(ctx, 'highpass', 25, 0.7);
     c.dScoop = biquad(ctx, 'peaking', 520, 0.8, 0);
-    c.dTone = biquad(ctx, 'lowpass', 5000, 0.6);
+    c.dTone = biquad(ctx, 'lowpass', 5000, 0.7);
+    c.dDirty = ctx.createGain();
+    // Clean mode: a gentle compressor and a tilt EQ, no clipping
+    c.dComp = ctx.createDynamicsCompressor();
+    c.dComp.knee.value = 10; c.dComp.attack.value = 0.01; c.dComp.release.value = 0.2;
+    c.dCompMake = ctx.createGain();
+    c.dTiltLo = biquad(ctx, 'lowshelf', 800, null, 0);
+    c.dTiltHi = biquad(ctx, 'highshelf', 800, null, 0);
+    c.dClean = ctx.createGain(); c.dClean.gain.value = 0;
     c.dLevel = ctx.createGain();
     c.drive.input.connect(c.dHpf); c.dHpf.connect(c.dHump); c.dHump.connect(c.dPre1); c.dPre1.connect(c.dShaper1);
     c.dShaper1.connect(c.dInterLp); c.dInterLp.connect(c.dInterHp); c.dInterHp.connect(c.dPre); c.dPre.connect(c.dShaper);
-    c.dShaper.connect(c.dDc); c.dDc.connect(c.dScoop); c.dScoop.connect(c.dTone); c.dTone.connect(c.dLevel); c.dLevel.connect(c.drive.wet);
+    c.dShaper.connect(c.dDc); c.dDc.connect(c.dScoop); c.dScoop.connect(c.dTone); c.dTone.connect(c.dDirty); c.dDirty.connect(c.dLevel);
+    c.drive.input.connect(c.dComp); c.dComp.connect(c.dCompMake); c.dCompMake.connect(c.dTiltLo); c.dTiltLo.connect(c.dTiltHi);
+    c.dTiltHi.connect(c.dClean); c.dClean.connect(c.dLevel);
+    c.dLevel.connect(c.drive.wet);
 
     // amp EQ
     c.amp = makeStage(ctx, false);
@@ -255,6 +298,14 @@
     c.cab.input.connect(cab[0]);
     for (var ci = 0; ci < cab.length - 1; ci++) cab[ci].connect(cab[ci + 1]);
     cab[cab.length - 1].connect(c.cab.wet);
+
+    // graphic EQ
+    c.geq = makeStage(ctx, false);
+    c.geqBands = EQ_FREQS.map(function (f) { return biquad(ctx, 'peaking', f, EQ_Q, 0); });
+    c.geqOut = ctx.createGain();
+    c.geq.input.connect(c.geqBands[0]);
+    for (var gi = 0; gi < c.geqBands.length - 1; gi++) c.geqBands[gi].connect(c.geqBands[gi + 1]);
+    c.geqBands[c.geqBands.length - 1].connect(c.geqOut); c.geqOut.connect(c.geq.wet);
 
     // chorus: two modulated delay lines panned left / right
     c.chorus = makeStage(ctx, true);
@@ -285,8 +336,8 @@
     c.convDecay = -1;
     c.reverb.input.connect(c.conv); c.conv.connect(c.reverb.wet);
 
-    // series: comp → drive → amp → cab → chorus → delay → reverb
-    var order = [c.comp, c.drive, c.amp, c.cab, c.chorus, c.delay, c.reverb];
+    // series: comp → drive → amp → cab → graphic EQ → chorus → delay → reverb
+    var order = [c.comp, c.drive, c.amp, c.cab, c.geq, c.chorus, c.delay, c.reverb];
     c.master.input.connect(order[0].input);
     for (var i = 0; i < order.length - 1; i++) order[i].output.connect(order[i + 1].input);
     order[order.length - 1].output.connect(c.master.wet);
@@ -313,19 +364,37 @@
     setP(c.compNode.ratio, lerp(2.5, 10, cs), ctx);
     setP(c.compMake.gain, dbToGain(lerp(0, 9, cs)) * dbToGain((s.comp.level - 50) / 50 * 10), ctx);
 
-    var dt = DRIVE_TYPES[s.drive.type] || DRIVE_TYPES.od;
+    var dt = DRIVE_TYPES[s.drive.type] || DRIVE_TYPES.blues, dv = s.drive.gain / 100;
     c.drive.set(s.drive.on);
-    if (c.dShaper._type !== s.drive.type) { c.dShaper.curve = curve(s.drive.type in DRIVE_TYPES ? s.drive.type : 'od'); c.dShaper._type = s.drive.type; }
-    setP(c.dHpf.frequency, dt.hpf, ctx);
-    setP(c.dHump.frequency, dt.humpF, ctx);
-    setP(c.dHump.gain, dt.humpDb, ctx);
-    setP(c.dScoop.gain, dt.scoopDb, ctx);
-    var g = expMap(dt.gainMin, dt.gainMax, s.drive.gain / 100), g1 = Math.pow(g, dt.split);
-    setP(c.dPre1.gain, g1, ctx);
-    setP(c.dPre.gain, g / g1, ctx);
-    setP(c.dInterHp.frequency, dt.tight, ctx);
-    setP(c.dTone.frequency, expMap(1100, 9500, s.drive.tone / 100), ctx);
+    setP(c.dDirty.gain, dt.clean ? 0 : 1, ctx);
+    setP(c.dClean.gain, dt.clean ? 1 : 0, ctx);
+    if (dt.clean) {
+      setP(c.dComp.threshold, lerp(-6, -30, dv), ctx);
+      setP(c.dComp.ratio, lerp(1.5, 4, dv), ctx);
+      setP(c.dCompMake.gain, dbToGain(lerp(0, 7, dv)), ctx);
+      var tilt = toneTilt(s.drive.tone);
+      setP(c.dTiltLo.gain, -tilt, ctx);
+      setP(c.dTiltHi.gain, tilt, ctx);
+    } else {
+      if (c.dShaper._type !== s.drive.type) { c.dShaper.curve = curve(s.drive.type); c.dShaper._type = s.drive.type; }
+      setP(c.dHpf.frequency, dt.hpf, ctx);
+      setP(c.dHpf.Q, dt.hpfQ, ctx);
+      setP(c.dHump.frequency, dt.humpF, ctx);
+      setP(c.dHump.gain, dt.humpDb, ctx);
+      setP(c.dScoop.frequency, dt.scoopF, ctx);
+      setP(c.dScoop.Q, dt.scoopQ, ctx);
+      setP(c.dScoop.gain, dt.scoopDb, ctx);
+      var g = expMap(dt.gainMin, dt.gainMax, dv), g1 = Math.pow(g, dt.split);
+      setP(c.dPre1.gain, g1, ctx);
+      setP(c.dPre.gain, g / g1, ctx);
+      setP(c.dInterHp.frequency, dt.tight, ctx);
+      setP(c.dTone.frequency, toneCutoff(dt, s.drive.tone), ctx);
+    }
     setP(c.dLevel.gain, dt.trim * Math.pow(s.drive.level / 50, 1.6), ctx);
+
+    c.geq.set(s.eq.on);
+    c.geqBands.forEach(function (b, i) { setP(b.gain, clamp(Number(s.eq['b' + i]) || 0, -12, 12), ctx); });
+    setP(c.geqOut.gain, dbToGain(clamp(Number(s.eq.level) || 0, -12, 12)), ctx);
 
     c.amp.set(s.amp.on);
     setP(c.eqLow.gain, (s.amp.bass - 50) / 50 * 12, ctx);
@@ -519,13 +588,13 @@
             var buffers = inst.buffers || {};
             var keys = Object.keys(buffers).map(Number).filter(function (k) { return isFinite(k) && buffers[k]; }).sort(function (a, b) { return a - b; });
             if (!keys.length) throw new Error('no samples');
-            return measureTuning(buffers, keys).then(function (m) { return { buffers: buffers, keys: keys, tune: m.tune, norm: m.norm }; });
+            return measureTuning(buffers, keys).then(function (m) { return { buffers: buffers, keys: keys, tune: m.tune, norm: m.norm, onset: m.onset }; });
           })
           .catch(function (e) { if (i + 1 < SAMPLE_URLS.length) return tryUrl(i + 1); throw e; });
       };
       return tryUrl(0);
     }).then(function (r) {
-      entry.buffers = r.buffers; entry.keys = r.keys; entry.tune = r.tune; entry.norm = r.norm; entry.status = 'ready';
+      entry.buffers = r.buffers; entry.keys = r.keys; entry.tune = r.tune; entry.norm = r.norm; entry.onset = r.onset; entry.status = 'ready';
       refresh();
     }, function (e) {
       entry.status = 'error';
@@ -538,27 +607,40 @@
   // Some recorded notes are a little out of tune (up to about 20 cents). Measure each one once
   // (autocorrelation around the expected period, early in the note) and correct it when playing.
   function measureTuning(buffers, keys) {
-    var tune = {}, norm = {}, list = keys.filter(function (k) { return k >= 28 && k <= 100; }), i = 0;
+    var tune = {}, norm = {}, onset = {}, list = keys.filter(function (k) { return k >= 28 && k <= 100; }), i = 0;
     return new Promise(function (resolve) {
       var step = function () {
         var until = Date.now() + 12;
         while (i < list.length && Date.now() < until) {
           var k = list[i++];
           try { tune[k] = pitchRatio(buffers[k], 440 * Math.pow(2, (k - 69) / 12)); } catch (e) { tune[k] = 1; }
-          try { norm[k] = loudness(buffers[k]); } catch (e) { norm[k] = 1; }
+          try { onset[k] = attackTime(buffers[k]); } catch (e) { onset[k] = 0; }
+          try { norm[k] = loudness(buffers[k], onset[k]); } catch (e) { norm[k] = 1; }
         }
-        if (i < list.length) setTimeout(step, 0); else resolve({ tune: tune, norm: norm });
+        if (i < list.length) setTimeout(step, 0); else resolve({ tune: tune, norm: norm, onset: onset });
       };
       step();
     });
   }
   // The recordings are quiet and uneven from note to note: bring each one to the same loudness
   // (RMS of its first 0.4 s), within limits.
-  function loudness(buf) {
-    var d = buf.getChannelData(0), n = Math.min(d.length, Math.floor(0.4 * buf.sampleRate)), sum = 0;
-    for (var j = 0; j < n; j++) sum += d[j] * d[j];
+  function loudness(buf, from) {
+    var d = buf.getChannelData(0), st = Math.floor((from || 0) * buf.sampleRate);
+    var n = Math.min(d.length - st, Math.floor(0.4 * buf.sampleRate)), sum = 0;
+    for (var j = st; j < st + n; j++) sum += d[j] * d[j];
     var rms = Math.sqrt(sum / Math.max(1, n));
     return rms > 1e-5 ? Math.max(0.5, Math.min(80, 0.25 / rms)) : 1;
+  }
+  // The recordings begin with 3–21 ms of silence, different for every note. The app starts each
+  // note exactly when the previous one on that string ends, so that silence left a small hole at
+  // every note (choppy fast rhythm playing) and made the strings of a chord start unevenly.
+  // Playback starts each recording at its attack instead (1.5 ms before it).
+  function attackTime(buf) {
+    var d = buf.getChannelData(0), sr = buf.sampleRate, n = Math.min(d.length, Math.floor(0.25 * sr)), pk = 0, j;
+    for (j = 0; j < n; j++) { var a = Math.abs(d[j]); if (a > pk) pk = a; }
+    if (!(pk > 0)) return 0;
+    for (j = 0; j < n; j++) if (Math.abs(d[j]) > pk * 0.05) break;
+    return Math.max(0, Math.min(0.05, j / sr - 0.0015));
   }
   function pitchRatio(buf, f) {
     var d = buf.getChannelData(0), sr = buf.sampleRate;
@@ -605,7 +687,57 @@
     try { carrier.start(); } catch (e) {}
     Object.defineProperty(f, 'frequency', { configurable: true, value: carrier.offset });
     voice._filterCarrier = carrier;
+    // the app creates three gains after this filter; the third is the note's volume envelope
+    ctx._tcEnvVoice = voice; ctx._tcEnvCount = 0;
     return f;
+  }
+
+  // The app's note envelope fades every note out over its last quarter, reaching silence
+  // (−50 dB) just after the next note starts. In fast rhythm playing (8th-note backing) that left
+  // a ~30 ms dip below −20 dB at every note: choppy, unlike a strummed guitar whose chord rings until
+  // the next strum. For recorded notes the envelope is taken over: the app's automation on it is
+  // recorded (not applied); attack, peak (accents and ghost notes stay as the app sets them) and the
+  // pick transient are kept, then the note holds until the next one begins and fades out quickly
+  // by the time the app stops it.
+  function takeEnvelope(gainNode, voice) {
+    var param = gainNode.gain, events = [];
+    voice._env = { param: param, events: events };
+    ['setValueAtTime', 'linearRampToValueAtTime', 'exponentialRampToValueAtTime'].forEach(function (m) {
+      param[m] = function (v, t) { events.push({ m: m, v: v, t: t }); return param; };
+    });
+    param.setTargetAtTime = function (v, t, tc) { events.push({ m: 'setTargetAtTime', v: v, t: t, tc: tc }); return param; };
+    param.cancelScheduledValues = function () { events.length = 0; return param; };
+  }
+  function replayEnvelope(env) {
+    env.events.forEach(function (e) {
+      try {
+        if (e.m === 'setTargetAtTime') AudioParam.prototype.setTargetAtTime.call(env.param, e.v, e.t, e.tc);
+        else AudioParam.prototype[e.m].call(env.param, e.v, e.t);
+      } catch (er) {}
+    });
+  }
+  // Called once start and stop times are known. Falls back to the app's own envelope when the
+  // recorded one does not look like the app's note envelope.
+  function shapeEnvelope(env, start, stopAt) {
+    var ev = env.events, P = AudioParam.prototype, param = env.param;
+    var peak = 0, tPeak = 0;
+    ev.forEach(function (e) { if (e.m !== 'setTargetAtTime' && e.v > peak) { peak = e.v; tPeak = e.t; } });
+    var first = ev[0];
+    if (!first || first.m !== 'setValueAtTime' || !(peak > 0.01) || !(tPeak > start - 1e-6) || !(stopAt > tPeak + 0.04)) { replayEnvelope(env); return; }
+    var end = stopAt - 0.03;                           // the app's own end of the note
+    var tD = Math.min(tPeak + 0.06, end - 0.02);       // end of the pick transient
+    // the app ends a note at 1.18× its length: fade from where the next note starts, over ~35 ms
+    // (like the string being picked again), so a chord change does not smear
+    var fadeAt = Math.max(tD + 0.01, start + 0.85 * (end - start));
+    var fadeEnd = Math.max(fadeAt + 0.012, Math.min(stopAt - 0.008, fadeAt + 0.035));
+    try {
+      P.setValueAtTime.call(param, Math.max(1e-4, first.v), first.t);
+      P.linearRampToValueAtTime.call(param, peak, tPeak);
+      P.exponentialRampToValueAtTime.call(param, peak * 0.72, tD);
+      P.exponentialRampToValueAtTime.call(param, peak * 0.55, fadeAt);
+      P.linearRampToValueAtTime.call(param, 0, fadeEnd);
+      env.shaped = true;
+    } catch (e) { replayEnvelope(env); }
   }
   function pendingVoice(ctx) {
     var p = ctx._tcLastOsc;
@@ -651,6 +783,7 @@
     if (this._mode) return;
     var ctx = this.context, self = this;
     when = Math.max(ctx.currentTime, Number(when) || 0);
+    this._startAt = when;
     // The app's guitar note = a triangle immediately followed by a sawtooth.
     if (this._type === 'triangle' && this._next && this._next._type === 'sawtooth') this._mode = voiceKind(ctx) || 'osc';
     else if (this._type === 'sawtooth' && this._prev && this._prev._type === 'triangle' && (this._prev._mode === 'string' || this._prev._mode === 'sample')) this._mode = 'mute';
@@ -669,7 +802,7 @@
         this._carrier.connect(ratio); ratio.connect(src.playbackRate);
         var lvl = ctx.createGain(); lvl.gain.value = (SAMPLE_GAIN[source] || 1) * ((b.norm && b.norm[key]) || 1);
         src.connect(lvl); lvl.connect(this._out);
-        src.start(when);
+        src.start(when, (b.onset && b.onset[key]) || 0);
         this._node = src;
       } catch (e) {
         this._mode = ctx._tcStringReady ? 'string' : 'osc';
@@ -697,6 +830,7 @@
       o.start(when);
       this._node = o;
     }
+    if (this._env && this._mode !== 'sample') { replayEnvelope(this._env); this._env = null; }
     if (this._stopAt != null) this._applyStop();
   };
   OscProxy.prototype.stop = function (when) {
@@ -705,6 +839,18 @@
   };
   OscProxy.prototype._applyStop = function () {
     var t = this._stopAt;
+    var env = this._env;
+    if (env && this._mode === 'sample') {
+      if (!env.done) { env.done = true; env.start = this._startAt; shapeEnvelope(env, this._startAt, t); }
+      else if (env.shaped) {
+        // stopped early (■ / jump): fade out right away
+        try {
+          var P = AudioParam.prototype, now = this.context.currentTime;
+          if (P.cancelAndHoldAtTime) P.cancelAndHoldAtTime.call(env.param, now); else P.cancelScheduledValues.call(env.param, now);
+          P.linearRampToValueAtTime.call(env.param, 0, Math.min(t, now + 0.015));
+        } catch (e) {}
+      }
+    }
     try {
       if (this._mode === 'string') this._node.port.postMessage({ stop: t });
       else if (this._mode === 'osc' || this._mode === 'sample') this._node.stop(t);
@@ -737,9 +883,15 @@
         return super.createOscillator();
       }
       createBiquadFilter() {
+        this._tcEnvVoice = null;
         var v = voiceKind(this) === 'sample' ? pendingVoice(this) : null;
         if (v) return makeOpenedFilter(this, v);
         return super.createBiquadFilter();
+      }
+      createGain() {
+        var g = super.createGain(), v = this._tcEnvVoice;
+        if (v && ++this._tcEnvCount === 3) { this._tcEnvVoice = null; if (!v._mode) takeEnvelope(g, v); }
+        return g;
       }
     };
     window.AudioContext = FXAudioContext;
@@ -850,9 +1002,20 @@
     '.tfx-knob i{position:absolute;z-index:1;left:50%;top:4px;width:3px;height:14px;margin-left:-1.5px;border-radius:2px;background:#fff;transform-origin:50% 18px;transform:rotate(calc(var(--p) * 270deg - 135deg))}',
     '.tfx-klabel{font-size:10.5px;font-weight:700;opacity:.85;white-space:nowrap}',
     '.tfx-kval{font-size:10px;font-family:var(--tc-mono,monospace);opacity:.65}',
-    '.tfx-seg{display:flex;flex-wrap:wrap;gap:3px;justify-content:center;max-width:190px}',
+    '.tfx-seg{display:flex;flex-wrap:wrap;gap:3px;justify-content:center;max-width:230px}',
     '.tfx-seg button{appearance:none;border:1px solid rgba(255,255,255,.22);background:rgba(0,0,0,.25);color:#eee;border-radius:6px;height:22px;padding:0 6px;font:inherit;font-size:10.5px;font-weight:700;cursor:pointer}',
     '.tfx-seg button[aria-pressed="true"]{background:var(--c);color:#111;border-color:transparent}',
+    '.tfx-pedal.tfx-eqpedal{flex:2 1 460px}',
+    '.tfx-eq{display:flex;flex-direction:column;gap:8px;width:100%}',
+    '.tfx-eqcurve{width:100%;height:84px;border-radius:8px;display:block}',
+    '.tfx-eqsliders{display:flex;justify-content:space-between;gap:2px}',
+    '.tfx-eqband{display:flex;flex-direction:column;align-items:center;gap:4px;flex:1;min-width:0;cursor:pointer}',
+    '.tfx-eqband.tfx-eqlevel{margin-left:8px;padding-left:8px;border-left:1px solid rgba(255,255,255,.15)}',
+    '.tfx-eqband input{writing-mode:vertical-lr;direction:rtl;width:22px;height:110px;margin:0;accent-color:var(--c);cursor:ns-resize}',
+    '.tfx-eqval{font-size:10px;font-family:var(--tc-mono,monospace);opacity:.75;white-space:nowrap}',
+    '.tfx-eqhz{font-size:10.5px;font-weight:700;opacity:.85}',
+    '.tfx-eqtools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:10.5px;opacity:.8}',
+    '.tfx-btn.tfx-small{height:24px;padding:0 9px;font-size:11px}',
     '.tfx-fs{appearance:none;margin-top:auto;width:46px;height:30px;border-radius:8px;border:1px solid rgba(0,0,0,.6);cursor:pointer;',
     'background:linear-gradient(180deg,#d7d8dd,#8d8f96);box-shadow:0 3px 0 #3c3d42,inset 0 1px 0 #fff;color:#222;font-size:10px;font-weight:800}',
     '.tfx-fs:active{transform:translateY(2px);box-shadow:0 1px 0 #3c3d42}',
@@ -863,9 +1026,10 @@
 
   var PEDALS = [
     { key: 'comp', name: 'コンプ', en: 'COMP', color: '#3b82f6', knobs: [['sustain', 'サステイン'], ['level', 'レベル']], tip: '音量をそろえて伸びを良くします' },
-    { key: 'drive', name: 'ドライブ', en: 'DRIVE', color: '#f97316', knobs: [['gain', 'ゲイン'], ['tone', 'トーン'], ['level', 'レベル']], types: true, tip: '音を歪ませます' },
+    { key: 'drive', name: 'ドライブ', en: 'DRIVE', color: '#f97316', knobs: [['gain', 'Drive'], ['tone', 'Tone'], ['level', 'Level']], types: true, tip: '音を歪ませます (モードを選ぶと Drive / Tone / Level がそのモードの標準の位置になります)' },
     { key: 'amp', name: 'アンプEQ', en: 'AMP', color: '#a3a3a3', knobs: [['bass', 'ベース'], ['mid', 'ミドル'], ['treble', 'トレブル']], tip: '低音・中音・高音のバランス' },
     { key: 'cab', name: 'キャビネット', en: 'CAB', color: '#8b5cf6', knobs: [], tip: 'スピーカーを通したような丸い音にします (歪みと一緒に使うと自然)' },
+    { key: 'eq', name: 'イコライザー', en: 'GRAPHIC EQ', color: '#14b8a6', knobs: [], eq: true, tip: '9バンドのグラフィックEQ (63Hz〜16kHz、±12dB、0.5dB刻み)' },
     { key: 'chorus', name: 'コーラス', en: 'CHORUS', color: '#06b6d4', knobs: [['rate', 'スピード'], ['depth', '深さ'], ['mix', 'ミックス']], tip: '音に揺れと広がりを加えます' },
     { key: 'delay', name: 'ディレイ', en: 'DELAY', color: '#22c55e', knobs: [['time', 'タイム'], ['feedback', 'リピート'], ['mix', 'ミックス']], tip: 'やまびこのように音を繰り返します' },
     { key: 'reverb', name: 'リバーブ', en: 'REVERB', color: '#ec4899', knobs: [['decay', '残響'], ['mix', 'ミックス']], tip: '部屋やホールの響きを加えます' },
@@ -873,6 +1037,12 @@
   ];
 
   function knobText(pk, kk, v) {
+    if (pk === 'drive' && kk === 'tone') {
+      var dt = DRIVE_TYPES[state.drive.type] || DRIVE_TYPES.blues;
+      if (dt.clean) { var t = Math.round(toneTilt(v) * 10) / 10; return (t > 0 ? '+' : '') + t + 'dB'; }
+      var f = toneCutoff(dt, v);
+      return f >= 1000 ? (f / 1000).toFixed(1) + 'kHz' : Math.round(f) + 'Hz';
+    }
     if (pk === 'amp') { var db = Math.round((v - 50) / 50 * 12); return (db > 0 ? '+' : '') + db + 'dB'; }
     if (pk === 'delay' && kk === 'time') return Math.round(lerp(60, 1200, v / 100)) + 'ms';
     if (pk === 'reverb' && kk === 'decay') return expMap(0.4, 7, v / 100).toFixed(1) + 's';
@@ -1028,13 +1198,23 @@
         Object.keys(DRIVE_TYPES).forEach(function (ty) {
           var b = el('button', null, DRIVE_TYPES[ty].short); b.type = 'button'; b.title = DRIVE_TYPES[ty].label;
           b.dataset.type = ty;
-          b.addEventListener('click', function () { state.drive.type = ty; if (!state.drive.on) state.drive.on = true; changed(); });
+          b.addEventListener('click', function () {
+            // a new mode starts from its own natural knob positions
+            state.drive.type = ty;
+            var d = DRIVE_TYPES[ty].defaults;
+            state.drive.gain = d.gain; state.drive.tone = d.tone; state.drive.level = d.level;
+            state.drive.on = true;
+            changed();
+          });
           seg.appendChild(b);
         });
         p.appendChild(seg);
         ui.driveSeg = seg;
       }
-      if (pd.knobs.length) {
+      if (pd.eq) {
+        p.classList.add('tfx-eqpedal');
+        p.appendChild(buildEq(pd.color));
+      } else if (pd.knobs.length) {
         var ks = el('div', 'tfx-knobs');
         pd.knobs.forEach(function (kd) { ks.appendChild(makeKnob(pd.key, kd[0], kd[1], pd.color)); });
         p.appendChild(ks);
@@ -1062,6 +1242,99 @@
 
     document.body.appendChild(panel);
     ui.panel = panel; ui.power = power; ui.presets = presets; ui.board = board; ui.meter = mBar;
+  }
+
+
+  // ───────────────────────── graphic EQ panel ─────────────────────────
+  function fmtHz(f) { return f >= 1000 ? (f / 1000) + 'k' : String(f); }
+  function fmtDb(v) { v = Math.round(v * 10) / 10; return (v > 0 ? '+' : '') + v.toFixed(1); }
+
+  // Magnitude (dB) of the EQ at frequency f, from the same peaking filters (RBJ cookbook).
+  function eqResponse(f) {
+    var fs = 48000, w = 2 * Math.PI * f / fs, cw = Math.cos(w), sw = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
+    var db = Number(state.eq.level) || 0;
+    EQ_FREQS.forEach(function (f0, i) {
+      var g = Number(state.eq['b' + i]) || 0;
+      if (!g) return;
+      var A = Math.pow(10, g / 40), w0 = 2 * Math.PI * f0 / fs, al = Math.sin(w0) / (2 * EQ_Q), k = -2 * Math.cos(w0);
+      var b0 = 1 + al * A, b1 = k, b2 = 1 - al * A, a0 = 1 + al / A, a1 = k, a2 = 1 - al / A;
+      var nr = b0 + b1 * cw + b2 * c2, ni = -(b1 * sw + b2 * s2), dr = a0 + a1 * cw + a2 * c2, di = -(a1 * sw + a2 * s2);
+      db += 10 * Math.log10((nr * nr + ni * ni) / (dr * dr + di * di));
+    });
+    return db;
+  }
+
+  function buildEq(color) {
+    var box = el('div', 'tfx-eq');
+    var cv = document.createElement('canvas'); cv.className = 'tfx-eqcurve'; cv.width = 560; cv.height = 110;
+    cv.setAttribute('aria-hidden', 'true');
+    box.appendChild(cv);
+    var row = el('div', 'tfx-eqsliders');
+    ui.eqInputs = [];
+    var add = function (key, label) {
+      var col = el('label', 'tfx-eqband');
+      var val = el('span', 'tfx-eqval');
+      var inp = document.createElement('input');
+      inp.type = 'range'; inp.min = '-12'; inp.max = '12'; inp.step = '0.5';
+      inp.setAttribute('aria-label', label === 'Level' ? 'イコライザーの出力レベル' : label + 'Hz');
+      inp.style.setProperty('--c', color);
+      inp.addEventListener('input', function () {
+        state.eq[key] = Number(inp.value);
+        if (!state.eq.on) state.eq.on = true;
+        changed();
+      });
+      inp.addEventListener('dblclick', function () { state.eq[key] = 0; changed(); });
+      col.appendChild(val); col.appendChild(inp); col.appendChild(el('span', 'tfx-eqhz', label));
+      if (key === 'level') col.classList.add('tfx-eqlevel');
+      row.appendChild(col);
+      ui.eqInputs.push({ key: key, inp: inp, val: val });
+    };
+    EQ_FREQS.forEach(function (f, i) { add('b' + i, fmtHz(f)); });
+    add('level', 'Level');
+    box.appendChild(row);
+    var tools = el('div', 'tfx-eqtools');
+    var flat = el('button', 'tfx-btn tfx-small', 'フラットに戻す'); flat.type = 'button';
+    flat.addEventListener('click', function () {
+      EQ_FREQS.forEach(function (f, i) { state.eq['b' + i] = 0; });
+      state.eq.level = 0; changed();
+    });
+    tools.appendChild(flat);
+    tools.appendChild(el('span', null, 'スライダー: ドラッグ / 矢印キーで 0.5dB ずつ・ダブルクリックで 0dB'));
+    box.appendChild(tools);
+    ui.eqCanvas = cv;
+    return box;
+  }
+
+  function renderEq() {
+    if (!ui.eqInputs) return;
+    ui.eqInputs.forEach(function (o) {
+      var v = Number(state.eq[o.key]) || 0;
+      if (Number(o.inp.value) !== v) o.inp.value = String(v);
+      o.val.textContent = fmtDb(v);
+      o.inp.setAttribute('aria-valuetext', fmtDb(v) + 'dB');
+    });
+    var cv = ui.eqCanvas, g = cv.getContext && cv.getContext('2d');
+    if (!g) return;
+    var W = cv.width, H = cv.height, lo = Math.log10(40), hi = Math.log10(20000), range = 15;
+    var xOf = function (f) { return (Math.log10(f) - lo) / (hi - lo) * W; };
+    var yOf = function (db) { return H / 2 - db / range * (H / 2 - 6); };
+    g.clearRect(0, 0, W, H);
+    g.fillStyle = 'rgba(0,0,0,.28)'; g.fillRect(0, 0, W, H);
+    g.lineWidth = 1; g.strokeStyle = 'rgba(255,255,255,.08)';
+    [100, 1000, 10000].forEach(function (f) { g.beginPath(); g.moveTo(xOf(f) + 0.5, 0); g.lineTo(xOf(f) + 0.5, H); g.stroke(); });
+    [-12, -6, 6, 12].forEach(function (d) { g.beginPath(); g.moveTo(0, Math.round(yOf(d)) + 0.5); g.lineTo(W, Math.round(yOf(d)) + 0.5); g.stroke(); });
+    g.strokeStyle = 'rgba(255,255,255,.22)';
+    g.beginPath(); g.moveTo(0, H / 2 + 0.5); g.lineTo(W, H / 2 + 0.5); g.stroke();
+    g.fillStyle = 'rgba(255,255,255,.4)'; g.font = '10px system-ui,sans-serif';
+    g.fillText('100', xOf(100) + 3, H - 4); g.fillText('1k', xOf(1000) + 3, H - 4); g.fillText('10k', xOf(10000) + 3, H - 4);
+    g.fillText('+12', 3, yOf(12) + 3); g.fillText('−12', 3, yOf(-12) + 3);
+    g.beginPath();
+    for (var x = 0; x <= W; x += 2) {
+      var f = Math.pow(10, lo + (hi - lo) * x / W), y = yOf(clamp(eqResponse(f), -range, range));
+      if (x === 0) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+    g.lineWidth = 2; g.strokeStyle = state.eq.on ? '#2dd4bf' : 'rgba(255,255,255,.35)';
+    g.stroke();
   }
 
   function renderPresets() {
@@ -1148,6 +1421,7 @@
       pd.fs.setAttribute('aria-pressed', String(!!state[pd.key].on));
     });
     if (ui.driveSeg) [].forEach.call(ui.driveSeg.children, function (b) { b.setAttribute('aria-pressed', String(b.dataset.type === state.drive.type)); });
+    renderEq();
     knobs.forEach(function (k) { k.render(); });
     renderPresets();
   }
