@@ -190,6 +190,9 @@ function injectUiLayer(html) {
   if (!out.includes('ui/tc-panels.js')) {
     out = out.replace(/(<script\s+src="ui\/tc-library\.js"><\/script>)/i, '$1<script src="ui/tc-panels.js"></script>');
   }
+  if (!out.includes('ui/tc-keys.js')) {
+    out = out.replace(/(<script\s+src="ui\/tc-panels\.js"><\/script>)/i, '$1<script src="ui/tc-keys.js"></script>');
+  }
   return out;
 }
 
