@@ -13,6 +13,10 @@
  * 画面: 再生バーの「🎛 音色」ボタンでペダルボードを開き、プリセットの選択、
  * 各エフェクトの ON/OFF とつまみ (ドラッグ / ホイール / 矢印キー / ダブルクリックで初期値) を調整できます。
  * 設定とユーザープリセットはこの端末 (localStorage) に保存されます。
+ *
+ * 音源「弦モデル」(既定): アプリの1音 (三角波+ノコギリ波の発振器) を、弦をはじいた振動を計算する
+ * 物理モデル (Karplus–Strong, AudioWorklet) に置き換えます。減衰・倍音の変化・ピッキングのアタックが
+ * 本物の弦に近くなり、歪ませたときにシンセっぽさが出にくくなります。「シンセ」で従来の音に戻せます。
  */
 (function () {
   'use strict';
@@ -116,7 +120,10 @@
     var n = 4096, c = new Float32Array(n);
     for (var i = 0; i < n; i++) {
       var x = (i / (n - 1)) * 2 - 1, y;
-      if (type === 'od') {
+      if (type === 'stage1') {
+        // gentle preamp stage: clean for small signals, rounds off peaks
+        y = Math.tanh(1.6 * x) / Math.tanh(1.6);
+      } else if (type === 'od') {
         // soft, slightly asymmetric tube-like clipping
         y = x >= 0 ? Math.tanh(3 * x) / Math.tanh(3) : Math.tanh(2.4 * x) / Math.tanh(2.4) * 0.92;
       } else if (type === 'ds') {
@@ -136,10 +143,10 @@
 
   // Per drive type: gain range, input high-pass, mid hump, output trim.
   var DRIVE_TYPES = {
-    od: { label: 'オーバードライブ', short: 'OD', gainMin: 1.5, gainMax: 40, hpf: 180, humpDb: 6, humpF: 750, scoopDb: 0, trim: 0.36 },
-    ds: { label: 'ディストーション', short: 'DIST', gainMin: 4, gainMax: 120, hpf: 90, humpDb: 2, humpF: 900, scoopDb: 0, trim: 0.26 },
-    metal: { label: 'メタル', short: 'METAL', gainMin: 10, gainMax: 260, hpf: 160, humpDb: 0, humpF: 900, scoopDb: -8, trim: 0.23 },
-    fuzz: { label: 'ファズ', short: 'FUZZ', gainMin: 6, gainMax: 200, hpf: 45, humpDb: -3, humpF: 800, scoopDb: 0, trim: 0.24 }
+    od: { label: 'オーバードライブ', short: 'OD', gainMin: 1.5, gainMax: 40, hpf: 180, split: 0.35, tight: 90, humpDb: 6, humpF: 750, scoopDb: 0, trim: 0.36 },
+    ds: { label: 'ディストーション', short: 'DIST', gainMin: 4, gainMax: 120, hpf: 90, split: 0.5, tight: 110, humpDb: 2, humpF: 900, scoopDb: 0, trim: 0.26 },
+    metal: { label: 'メタル', short: 'METAL', gainMin: 10, gainMax: 260, hpf: 160, split: 0.5, tight: 170, humpDb: 0, humpF: 900, scoopDb: -8, trim: 0.23 },
+    fuzz: { label: 'ファズ', short: 'FUZZ', gainMin: 6, gainMax: 200, hpf: 45, split: 0.6, tight: 50, humpDb: -3, humpF: 800, scoopDb: 0, trim: 0.24 }
   };
 
   // A section that can be switched on and off without clicks: in → dry → out, in → [effect] → wet → out.
@@ -181,6 +188,7 @@
 
   // ───────────────────────── the chain ─────────────────────────
   var chains = [];
+  var nativeOsc = Native.prototype.createOscillator;
 
   function buildChain(ctx, realDest) {
     var c = { ctx: ctx };
@@ -199,6 +207,13 @@
     c.drive = makeStage(ctx, false);
     c.dHpf = biquad(ctx, 'highpass', 120, 0.7);
     c.dHump = biquad(ctx, 'peaking', 750, 0.9, 0);
+    // two gain stages like a real amp: a soft preamp stage, filtering between, then the main clipper
+    c.dPre1 = ctx.createGain();
+    c.dShaper1 = ctx.createWaveShaper();
+    c.dShaper1.oversample = '4x';
+    c.dShaper1.curve = curve('stage1');
+    c.dInterLp = biquad(ctx, 'lowpass', 6500, 0.6);
+    c.dInterHp = biquad(ctx, 'highpass', 110, 0.6);
     c.dPre = ctx.createGain();
     c.dShaper = ctx.createWaveShaper();
     c.dShaper.oversample = '4x';
@@ -206,7 +221,8 @@
     c.dScoop = biquad(ctx, 'peaking', 520, 0.8, 0);
     c.dTone = biquad(ctx, 'lowpass', 5000, 0.6);
     c.dLevel = ctx.createGain();
-    c.drive.input.connect(c.dHpf); c.dHpf.connect(c.dHump); c.dHump.connect(c.dPre); c.dPre.connect(c.dShaper);
+    c.drive.input.connect(c.dHpf); c.dHpf.connect(c.dHump); c.dHump.connect(c.dPre1); c.dPre1.connect(c.dShaper1);
+    c.dShaper1.connect(c.dInterLp); c.dInterLp.connect(c.dInterHp); c.dInterHp.connect(c.dPre); c.dPre.connect(c.dShaper);
     c.dShaper.connect(c.dDc); c.dDc.connect(c.dScoop); c.dScoop.connect(c.dTone); c.dTone.connect(c.dLevel); c.dLevel.connect(c.drive.wet);
 
     // amp EQ
@@ -218,19 +234,28 @@
 
     // cabinet (speaker) simulation
     c.cab = makeStage(ctx, false);
-    var cabHp = biquad(ctx, 'highpass', 85, 0.8);
-    var cabRes = biquad(ctx, 'peaking', 120, 1.2, 3);
-    var cabPres = biquad(ctx, 'peaking', 2300, 1.1, 3);
-    var cabLp1 = biquad(ctx, 'lowpass', 4800, 0.9);
-    var cabLp2 = biquad(ctx, 'lowpass', 6500, 0.6);
-    c.cab.input.connect(cabHp); cabHp.connect(cabRes); cabRes.connect(cabPres); cabPres.connect(cabLp1); cabLp1.connect(cabLp2); cabLp2.connect(c.cab.wet);
+    // roughly the response of a closed-back 4×12 with a mic in front of the cone:
+    // low resonance, a dip in the boxy low mids, presence peak, cone break-up notch, steep top cut
+    var cab = [
+      biquad(ctx, 'highpass', 70, 1.0),
+      biquad(ctx, 'peaking', 110, 1.3, 3),
+      biquad(ctx, 'peaking', 420, 1.0, -3),
+      biquad(ctx, 'peaking', 2500, 1.4, 4),
+      biquad(ctx, 'peaking', 4300, 2.0, -5),
+      biquad(ctx, 'lowpass', 5000, 0.75),
+      biquad(ctx, 'lowpass', 5600, 0.55),
+      biquad(ctx, 'lowpass', 9000, 0.5)
+    ];
+    c.cab.input.connect(cab[0]);
+    for (var ci = 0; ci < cab.length - 1; ci++) cab[ci].connect(cab[ci + 1]);
+    cab[cab.length - 1].connect(c.cab.wet);
 
     // chorus: two modulated delay lines panned left / right
     c.chorus = makeStage(ctx, true);
     c.chVoices = [];
     [[-0.7, 1], [0.7, 1.17]].forEach(function (v) {
       var dl = ctx.createDelay(0.1); dl.delayTime.value = 0.014;
-      var lfo = ctx.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 0.8;
+      var lfo = nativeOsc.call(ctx); lfo.type = 'sine'; lfo.frequency.value = 0.8;
       var dep = ctx.createGain(); dep.gain.value = 0.003;
       lfo.connect(dep); dep.connect(dl.delayTime);
       try { lfo.start(); } catch (e) {}
@@ -263,8 +288,8 @@
     // volume, a safety limiter and a meter
     c.volume = ctx.createGain();
     c.limiter = ctx.createDynamicsCompressor();
-    c.limiter.threshold.value = -2; c.limiter.knee.value = 0; c.limiter.ratio.value = 20;
-    c.limiter.attack.value = 0.002; c.limiter.release.value = 0.1;
+    c.limiter.threshold.value = -3; c.limiter.knee.value = 0; c.limiter.ratio.value = 20;
+    c.limiter.attack.value = 0.001; c.limiter.release.value = 0.1;
     c.analyser = ctx.createAnalyser();
     c.analyser.fftSize = 1024;
     c.master.output.connect(c.volume); c.volume.connect(c.limiter); c.limiter.connect(realDest);
@@ -289,7 +314,10 @@
     setP(c.dHump.frequency, dt.humpF, ctx);
     setP(c.dHump.gain, dt.humpDb, ctx);
     setP(c.dScoop.gain, dt.scoopDb, ctx);
-    setP(c.dPre.gain, expMap(dt.gainMin, dt.gainMax, s.drive.gain / 100), ctx);
+    var g = expMap(dt.gainMin, dt.gainMax, s.drive.gain / 100), g1 = Math.pow(g, dt.split);
+    setP(c.dPre1.gain, g1, ctx);
+    setP(c.dPre.gain, g / g1, ctx);
+    setP(c.dInterHp.frequency, dt.tight, ctx);
     setP(c.dTone.frequency, expMap(1100, 9500, s.drive.tone / 100), ctx);
     setP(c.dLevel.gain, dt.trim * Math.pow(s.drive.level / 50, 1.6), ctx);
 
@@ -327,6 +355,158 @@
     chains.forEach(function (c) { try { applyChain(c, state); } catch (e) {} });
   }
 
+  // ───────────────────────── guitar string model ─────────────────────────
+  // The app plays each note with two oscillators (a triangle and a sawtooth a hair sharper) through
+  // a closing low-pass filter. Distorted, a steady sawtooth sounds like a synth. With 「弦モデル」 the
+  // triangle of that pair is replaced by a plucked-string model (Karplus–Strong: a burst of pick
+  // noise circulating in a delay line one period long, losing its highs a little on every pass)
+  // and the sawtooth is left silent. The app's own envelopes, filters, bends, slides and vibrato
+  // still act on it, because the model follows the oscillator's frequency as it changes.
+  var SOURCE_KEY = 'tabcraft_fx_source_v1';
+  var source = lsGet(SOURCE_KEY) === 'synth' ? 'synth' : 'string';
+
+  var STRING_WORKLET = [
+    'class TcString extends AudioWorkletProcessor {',
+    '  constructor(o) {',
+    '    super();',
+    '    var p = (o && o.processorOptions) || {};',
+    '    this.t0 = p.start || 0; this.t1 = Infinity;',
+    '    this.mask = 8191; this.buf = new Float32Array(8192);',
+    '    this.w = 0; this.lp = 0; this.started = false; this.click = 0; this.clickLp = 0;',
+    '    this.port.onmessage = (e) => { var d = e.data || {}; if (typeof d.stop === "number") this.t1 = d.stop; };',
+    '  }',
+    '  setup(f) {',
+    '    this.a = Math.min(0.95, 0.45 + f / 2500);',          // loop low-pass: darker on low strings
+    '    this.fd = (1 - this.a) / this.a;',                    // its delay, taken off the loop length
+    '    var t60 = Math.max(1.5, Math.min(7, 450 / f));',      // low notes ring longer
+    '    this.g = Math.pow(10, -3 / (t60 * f));',
+    '  }',
+    '  excite(f) {',
+    '    var P = Math.max(2, sampleRate / f), L = Math.ceil(P) + 4, off = Math.max(1, Math.round(P * 0.12));',
+    '    var n = L + off, ex = new Float32Array(n), lp = 0, mean = 0, peak = 0;',
+    '    for (var i = 0; i < n; i++) { lp += 0.7 * ((Math.random() * 2 - 1) - lp); ex[i] = lp; }',
+    '    var e = new Float32Array(L);',                        // pick position: comb out the harmonics
+    '    for (var i = 0; i < L; i++) { e[i] = ex[i + off] - ex[i]; mean += e[i]; }',
+    '    mean /= L;',
+    '    for (var i = 0; i < L; i++) { e[i] -= mean; peak = Math.max(peak, Math.abs(e[i])); }',
+    '    var k = peak > 0 ? 0.9 / peak : 0;',
+    '    for (var i = 0; i < L; i++) this.buf[(this.w - L + i) & this.mask] = e[i] * k;',
+    '    this.click = 1; this.clickDecay = Math.exp(-1 / (0.003 * sampleRate));',
+    '  }',
+    '  process(inputs, outputs) {',
+    '    var out = outputs[0][0], n = out.length, inp = inputs[0] && inputs[0][0];',
+    '    var sr = sampleRate, t = currentTime, buf = this.buf, mask = this.mask;',
+    '    if (t >= this.t1) return false;',
+    '    if (t + n / sr <= this.t0) return true;',
+    '    for (var i = 0; i < n; i++) {',
+    '      var ti = t + i / sr;',
+    '      if (ti < this.t0 || ti >= this.t1) { out[i] = 0; continue; }',
+    '      var f = inp && inp.length ? inp[i] : 440;',
+    '      if (!(f > 20)) f = 20; else if (f > sr / 4) f = sr / 4;',
+    '      if (!this.started) { this.started = true; this.setup(f); this.excite(f); }',
+    '      else if ((i & 31) === 0) this.setup(f);',
+    '      var r = this.w - Math.max(2, sr / f - this.fd), ri = Math.floor(r), fr = r - ri;',
+    '      var x0 = buf[ri & mask], x = x0 + (buf[(ri + 1) & mask] - x0) * fr;',
+    '      this.lp += this.a * (x - this.lp);',
+    '      buf[this.w & mask] = this.lp * this.g;',
+    '      this.w++;',
+    '      var c = 0;',
+    '      if (this.click > 1e-4) {',                          // the pick hitting the string
+    '        this.clickLp += 0.45 * ((Math.random() * 2 - 1) - this.clickLp);',
+    '        c = this.clickLp * this.click * 0.3; this.click *= this.clickDecay;',
+    '      }',
+    '      out[i] = (x + c) * 4.5;',
+    '    }',
+    '    return true;',
+    '  }',
+    '}',
+    'registerProcessor("tc-string", TcString);'
+  ].join('\n');
+  var workletUrl = null;
+  function loadStringModel(ctx) {
+    if (!ctx.audioWorklet || typeof window.AudioWorkletNode !== 'function') return;
+    try {
+      workletUrl = workletUrl || URL.createObjectURL(new Blob([STRING_WORKLET], { type: 'application/javascript' }));
+      ctx.audioWorklet.addModule(workletUrl).then(function () { ctx._tcStringReady = true; }, function (e) {
+        if (window.console) console.warn('[TabCraft FX] string model unavailable:', e);
+      });
+    } catch (e) {}
+  }
+
+  // Stands in for an OscillatorNode. Its frequency is a ConstantSourceNode's offset, so every
+  // automation call and every connection into it (vibrato) works as on a real oscillator, and
+  // what plays is decided at start(): the string model, nothing, or a real oscillator.
+  function OscProxy(ctx) {
+    this.context = ctx;
+    this._carrier = ctx.createConstantSource();
+    this._carrier.offset.value = 440;
+    this.frequency = this._carrier.offset;
+    this.detune = ctx.createGain().gain; // accepted, not used by the app
+    this.detune.value = 0;
+    this._out = ctx.createGain();
+    this._type = 'sine';
+    this._mode = null; this._node = null; this._stopAt = null; this.onended = null;
+    var prev = ctx._tcLastOsc || null;
+    this._prev = prev; this._next = null;
+    if (prev) prev._next = this;
+    ctx._tcLastOsc = this;
+  }
+  Object.defineProperty(OscProxy.prototype, 'type', {
+    get: function () { return this._type; },
+    set: function (v) { this._type = String(v); }
+  });
+  OscProxy.prototype.connect = function () { return this._out.connect.apply(this._out, arguments); };
+  OscProxy.prototype.disconnect = function () { try { return this._out.disconnect.apply(this._out, arguments); } catch (e) {} };
+  OscProxy.prototype.setPeriodicWave = function (w) { this._wave = w; this._type = 'custom'; };
+  OscProxy.prototype.addEventListener = function (type, fn) { if (type === 'ended') this._endedFn = fn; };
+  OscProxy.prototype.removeEventListener = function () { this._endedFn = null; };
+  OscProxy.prototype.start = function (when) {
+    if (this._mode) return;
+    var ctx = this.context, self = this;
+    when = Math.max(ctx.currentTime, Number(when) || 0);
+    // The app's guitar note = a triangle immediately followed by a sawtooth.
+    if (this._type === 'triangle' && this._next && this._next._type === 'sawtooth') this._mode = 'string';
+    else if (this._type === 'sawtooth' && this._prev && this._prev._type === 'triangle' && this._prev._mode === 'string') this._mode = 'mute';
+    else this._mode = 'osc';
+    if (this._mode === 'mute') return;
+    try { this._carrier.start(); } catch (e) {}
+    if (this._mode === 'string') {
+      try {
+        this._node = new AudioWorkletNode(ctx, 'tc-string', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], processorOptions: { start: when } });
+        this._carrier.connect(this._node);
+        this._node.connect(this._out);
+      } catch (e) {
+        this._mode = 'osc';
+      }
+    }
+    if (this._mode === 'osc') {
+      var o = nativeOsc.call(ctx);
+      if (this._type === 'custom' && this._wave) o.setPeriodicWave(this._wave); else o.type = this._type;
+      o.frequency.value = 0;
+      this._carrier.connect(o.frequency);
+      o.connect(this._out);
+      o.onended = function (ev) {
+        if (typeof self.onended === 'function') self.onended(ev);
+        if (typeof self._endedFn === 'function') self._endedFn(ev);
+      };
+      o.start(when);
+      this._node = o;
+    }
+    if (this._stopAt != null) this._applyStop();
+  };
+  OscProxy.prototype.stop = function (when) {
+    this._stopAt = when == null ? this.context.currentTime : Math.max(this.context.currentTime, Number(when) || 0);
+    if (this._mode) this._applyStop();
+  };
+  OscProxy.prototype._applyStop = function () {
+    var t = this._stopAt;
+    try {
+      if (this._mode === 'string') this._node.port.postMessage({ stop: t });
+      else if (this._mode === 'osc') this._node.stop(t);
+      if (this._mode !== 'mute') this._carrier.stop(t + 0.05);
+    } catch (e) {}
+  };
+
   // ───────────────────────── AudioContext hook ─────────────────────────
   var FXAudioContext;
   try {
@@ -343,6 +523,11 @@
         } catch (e) {
           if (window.console) console.warn('[TabCraft FX] effects unavailable:', e);
         }
+        loadStringModel(this);
+      }
+      createOscillator() {
+        if (source === 'string' && this._tcStringReady) return new OscProxy(this);
+        return super.createOscillator();
       }
     };
     window.AudioContext = FXAudioContext;
@@ -359,18 +544,21 @@
   // ───────────────────────── audition riff ─────────────────────────
   function pluck(ctx, dest, midi, t, dur, vel) {
     var f = 440 * Math.pow(2, (midi - 69) / 12);
-    var a = ctx.createOscillator(), b = ctx.createOscillator(), lp = ctx.createBiquadFilter(), g = ctx.createGain();
-    a.type = 'sawtooth'; b.type = 'triangle';
-    a.frequency.value = f; b.frequency.value = f * 1.002;
-    lp.type = 'lowpass'; lp.Q.value = 0.8;
-    lp.frequency.setValueAtTime(Math.min(9000, f * 9), t);
-    lp.frequency.exponentialRampToValueAtTime(Math.max(200, f * 1.6), t + dur * 0.9);
+    // same voice layout as the app: triangle + slightly sharp sawtooth → low-pass → envelope
+    var a = ctx.createOscillator(), b = ctx.createOscillator(), ga = ctx.createGain(), gb = ctx.createGain();
+    var lp = ctx.createBiquadFilter(), g = ctx.createGain();
+    a.type = 'triangle'; b.type = 'sawtooth';
+    a.frequency.setValueAtTime(f, t); b.frequency.setValueAtTime(f * 1.0015, t);
+    ga.gain.value = 0.72; gb.gain.value = 0.3;
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(Math.min(9000, f * 7.5), t);
+    lp.frequency.exponentialRampToValueAtTime(Math.max(260, f * 1.6), t + dur * 0.85);
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(0.16 * vel, t + 0.005);
-    g.gain.exponentialRampToValueAtTime(0.06 * vel, t + 0.12);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    a.connect(lp); b.connect(lp); lp.connect(g); g.connect(dest);
-    a.start(t); b.start(t); a.stop(t + dur + 0.02); b.stop(t + dur + 0.02);
+    g.gain.linearRampToValueAtTime(0.38 * vel, t + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.22 * vel, t + Math.min(0.085, dur * 0.25));
+    g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+    a.connect(ga).connect(lp); b.connect(gb).connect(lp); lp.connect(g).connect(dest);
+    a.start(t); b.start(t); a.stop(t + dur + 0.03); b.stop(t + dur + 0.03);
   }
   var auditionCtx = null;
   function audition() {
@@ -382,7 +570,7 @@
     var riff = [[[40, 47, 52], 0, q], [[40, 47, 52], 1, q], [[43, 50, 55], 2, q * 1.5], [[45, 52, 57], 3.5, q * 2.5]];
     riff.forEach(function (r) { r[0].forEach(function (m) { pluck(ctx, dest, m, t + r[1] * q, r[2] + 0.05, 1); }); });
     var s = t + 6.5 * q;
-    [40, 47, 52, 56, 59, 64].forEach(function (m, i) { pluck(ctx, dest, m, s + i * 0.022, 1.8, 0.8); });
+    [40, 47, 52, 56, 59, 64].forEach(function (m, i) { pluck(ctx, dest, m, s + i * 0.022, 2.2, 0.8); });
   }
 
   // ───────────────────────── UI ─────────────────────────
@@ -569,6 +757,16 @@
     power.title = 'すべてのエフェクトをまとめて ON / OFF (原音と聴き比べ)';
     power.addEventListener('click', function () { state.on = !state.on; applyAll(); persist(); refresh(); });
     head.appendChild(power);
+    var src = el('button', 'tfx-btn'); src.type = 'button';
+    src.title = '再生に使うギターの音: 弦モデル (弦をはじく音を計算・歪みが自然) / シンセ (従来の音)';
+    src.addEventListener('click', function () {
+      source = source === 'string' ? 'synth' : 'string';
+      lsSet(SOURCE_KEY, source);
+      refresh();
+      toast(source === 'string' ? '🎸 音源: 弦モデル' : '🎹 音源: シンセ (従来の音)');
+    });
+    head.appendChild(src);
+    ui.src = src;
     var meter = el('div', 'tfx-meter'); meter.title = '出力レベル'; var mBar = el('i'); meter.appendChild(mBar);
     head.appendChild(meter);
     head.appendChild(el('span', 'tfx-sp'));
@@ -696,6 +894,7 @@
     }
     if (!ui.panel) return;
     ui.power.setAttribute('aria-pressed', String(!!state.on));
+    ui.src.textContent = source === 'string' ? '🎸 音源: 弦モデル' : '🎹 音源: シンセ';
     ui.power.lastChild.textContent = state.on ? 'エフェクト ON' : 'エフェクト OFF (原音)';
     ui.board.classList.toggle('tfx-bypassed', !state.on);
     PEDALS.forEach(function (pd) {
@@ -799,6 +998,11 @@
     close: function () { openPanel(false); },
     audition: audition,
     chains: function () { return chains.length; },
+    get source() { return source; },
+    setSource: function (v) { source = v === 'synth' ? 'synth' : 'string'; lsSet(SOURCE_KEY, source); refresh(); },
+    // tap(ctx => node): connects the final output to a node made on the live context (for tests)
+    tap: function (make) { var c = liveChain(); if (!c) return null; var n = make(c.ctx); c.limiter.connect(n); return n; },
+    stringReady: function () { var c = liveChain(); return !!(c && c.ctx._tcStringReady); },
     // RMS level of the output right now, in dBFS (for tests)
     level: function () {
       var c = liveChain(); if (!c) return -Infinity;
