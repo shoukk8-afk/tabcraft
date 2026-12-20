@@ -177,6 +177,8 @@ function injectUiLayer(html) {
   const bundleTag = /(<script\s+src="dist\/app\.bundle\.min\.js"><\/script>)/i;
   // Storage & sync layer must load before the bundle (the bundle calls its hook while starting up).
   if (!out.includes('ui/tc-cloud.js')) out = out.replace(bundleTag, '<script src="ui/tc-cloud.js"></script>$1');
+  // Effects layer must load before the bundle too: it replaces window.AudioContext before the app creates one.
+  if (!out.includes('ui/tc-fx.js')) out = out.replace(bundleTag, '<script src="ui/tc-fx.js"></script>$1');
   if (!out.includes('ui/tc-enhance.js')) out = out.replace(bundleTag, '$1<script src="ui/tc-enhance.js"></script>');
   if (!out.includes('ui/tc-sync-ui.js')) {
     out = out.replace(
