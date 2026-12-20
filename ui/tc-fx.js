@@ -14,9 +14,15 @@
  * 各エフェクトの ON/OFF とつまみ (ドラッグ / ホイール / 矢印キー / ダブルクリックで初期値) を調整できます。
  * 設定とユーザープリセットはこの端末 (localStorage) に保存されます。
  *
- * 音源「弦モデル」(既定): アプリの1音 (三角波+ノコギリ波の発振器) を、弦をはじいた振動を計算する
- * 物理モデル (Karplus–Strong, AudioWorklet) に置き換えます。減衰・倍音の変化・ピッキングのアタックが
- * 本物の弦に近くなり、歪ませたときにシンセっぽさが出にくくなります。「シンセ」で従来の音に戻せます。
+ * 音源 (アプリの1音 = 三角波+ノコギリ波の発振器 をどう鳴らすか):
+ *  - エレキ (クリーン) / エレキ (ミュート) (既定はクリーン): General MIDI のエレキギターを録音した
+ *    サンプル音源 (MusyngKite soundfont) を soundfont-player で CDN から読み込んで鳴らします。
+ *    初回の読み込み後は Cache Storage に保存され、次回からはすぐ・オフラインでも使えます。
+ *  - 弦モデル: 弦をはじいた振動を計算する物理モデル (Karplus–Strong, AudioWorklet)。
+ *    サンプルの読み込み中や読み込めないときもこれで鳴ります。
+ *  - シンセ: アプリ従来の音。
+ * どの音源も楽譜の音程・チョーキング・スライド・ビブラート・音量の変化 (アプリ側の指定) に従い、
+ * 出力はエフェクトチェーンに入ります。
  */
 (function () {
   'use strict';
@@ -288,7 +294,7 @@
     // volume, a safety limiter and a meter
     c.volume = ctx.createGain();
     c.limiter = ctx.createDynamicsCompressor();
-    c.limiter.threshold.value = -3; c.limiter.knee.value = 0; c.limiter.ratio.value = 20;
+    c.limiter.threshold.value = -4; c.limiter.knee.value = 0; c.limiter.ratio.value = 20;
     c.limiter.attack.value = 0.001; c.limiter.release.value = 0.1;
     c.analyser = ctx.createAnalyser();
     c.analyser.fftSize = 1024;
@@ -362,8 +368,11 @@
   // noise circulating in a delay line one period long, losing its highs a little on every pass)
   // and the sawtooth is left silent. The app's own envelopes, filters, bends, slides and vibrato
   // still act on it, because the model follows the oscillator's frequency as it changes.
-  var SOURCE_KEY = 'tabcraft_fx_source_v1';
-  var source = lsGet(SOURCE_KEY) === 'synth' ? 'synth' : 'string';
+  var SOURCE_KEY = 'tabcraft_fx_source_v2';
+  var SOURCES = ['clean', 'muted', 'string', 'synth'];
+  var SOURCE_LABEL = { clean: '🎸 エレキ (クリーン)', muted: '🔇 エレキ (ミュート)', string: '〰 弦モデル', synth: '🎹 シンセ' };
+  var source = lsGet(SOURCE_KEY);
+  if (SOURCES.indexOf(source) < 0) source = 'clean';
 
   var STRING_WORKLET = [
     'class TcString extends AudioWorkletProcessor {',
@@ -433,6 +442,179 @@
     } catch (e) {}
   }
 
+
+  // ───────────────────────── sampled electric guitar ─────────────────────────
+  // 「エレキ (クリーン)」「エレキ (ミュート)」: real recorded notes of the General MIDI electric guitars
+  // from the MusyngKite soundfont (gleitz/midi-js-soundfonts), loaded with soundfont-player.
+  // Each app note plays the nearest recorded note; its playback rate follows the app's frequency
+  // automation, so bends, slides and vibrato still sound. While the samples load (or if they
+  // cannot be loaded, e.g. offline) notes use the string model instead.
+  var SAMPLE_INSTR = { clean: 'electric_guitar_clean', muted: 'electric_guitar_muted' };
+  var SAMPLE_GAIN = { clean: 2.5, muted: 2.3 };
+  var SAMPLE_URLS = [
+    function (name) { return 'https://gleitz.github.io/midi-js-soundfonts/MusyngKite/' + name + '-mp3.js'; },
+    function (name) { return 'https://raw.githubusercontent.com/gleitz/midi-js-soundfonts/gh-pages/MusyngKite/' + name + '-mp3.js'; }
+  ];
+  var bank = {}; // instrument key → { status: 'loading' | 'ready' | 'error', buffers, keys }
+  var libPromise = null;
+
+  function scriptBase() {
+    var cur = document.currentScript && document.currentScript.src;
+    return cur ? cur.replace(/[^/]*$/, '') : 'ui/';
+  }
+  var UI_BASE = scriptBase();
+
+  function loadLibrary() {
+    if (window.Soundfont) return Promise.resolve(window.Soundfont);
+    if (libPromise) return libPromise;
+    libPromise = new Promise(function (resolve, reject) {
+      var sc = document.createElement('script');
+      sc.src = UI_BASE + 'vendor/soundfont-player.min.js';
+      sc.onload = function () { window.Soundfont ? resolve(window.Soundfont) : reject(new Error('soundfont-player missing')); };
+      sc.onerror = function () { libPromise = null; reject(new Error('soundfont-player failed to load')); };
+      (document.head || document.documentElement).appendChild(sc);
+    });
+    return libPromise;
+  }
+
+  // The soundfont file (about 2.5 MB) is kept in Cache Storage after the first download, so it
+  // loads instantly afterwards and also works offline. soundfont-player is then given a blob: URL
+  // of it (ending in "#….js" so it reads it as a MIDI.js soundfont).
+  var SAMPLE_CACHE = 'tabcraft-guitar-samples-v1';
+  function fetchSoundfont(url) {
+    var fromNet = function () {
+      return fetch(url, { mode: 'cors', credentials: 'omit' }).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + url);
+        return r;
+      });
+    };
+    var got = window.caches
+      ? caches.open(SAMPLE_CACHE).then(function (c) {
+        return c.match(url).then(function (hit) {
+          if (hit) return hit;
+          return fromNet().then(function (r) { c.put(url, r.clone()).catch(function () {}); return r; });
+        });
+      }, fromNet)
+      : fromNet();
+    return got.then(function (r) { return r.text(); }).then(function (text) {
+      if (text.indexOf('MIDI.Soundfont') < 0) throw new Error('not a soundfont: ' + url);
+      return URL.createObjectURL(new Blob([text], { type: 'application/javascript' })) + '#' + url.replace(/^.*\//, '');
+    });
+  }
+
+  function sampleReady(key) { return !!(bank[key] && bank[key].status === 'ready'); }
+
+  function loadSamples(key, ctx) {
+    if (!SAMPLE_INSTR[key] || (bank[key] && bank[key].status !== 'error')) return;
+    var entry = bank[key] = { status: 'loading' };
+    refresh();
+    var name = SAMPLE_INSTR[key];
+    loadLibrary().then(function (Soundfont) {
+      var tryUrl = function (i) {
+        return fetchSoundfont(SAMPLE_URLS[i](name)).then(function (local) {
+          // destination: the effects chain input, like everything else the app plays
+          return Soundfont.instrument(ctx, local, { destination: ctx.destination });
+        })
+          .then(function (inst) {
+            var buffers = inst.buffers || {};
+            var keys = Object.keys(buffers).map(Number).filter(function (k) { return isFinite(k) && buffers[k]; }).sort(function (a, b) { return a - b; });
+            if (!keys.length) throw new Error('no samples');
+            return measureTuning(buffers, keys).then(function (m) { return { buffers: buffers, keys: keys, tune: m.tune, norm: m.norm }; });
+          })
+          .catch(function (e) { if (i + 1 < SAMPLE_URLS.length) return tryUrl(i + 1); throw e; });
+      };
+      return tryUrl(0);
+    }).then(function (r) {
+      entry.buffers = r.buffers; entry.keys = r.keys; entry.tune = r.tune; entry.norm = r.norm; entry.status = 'ready';
+      refresh();
+    }, function (e) {
+      entry.status = 'error';
+      if (window.console) console.warn('[TabCraft FX] guitar samples unavailable:', e);
+      refresh();
+      if (source === key) toast('⚠ ギターのサンプル音源を読み込めませんでした（弦モデルで再生します）');
+    });
+  }
+
+  // Some recorded notes are a little out of tune (up to about 20 cents). Measure each one once
+  // (autocorrelation around the expected period, early in the note) and correct it when playing.
+  function measureTuning(buffers, keys) {
+    var tune = {}, norm = {}, list = keys.filter(function (k) { return k >= 28 && k <= 100; }), i = 0;
+    return new Promise(function (resolve) {
+      var step = function () {
+        var until = Date.now() + 12;
+        while (i < list.length && Date.now() < until) {
+          var k = list[i++];
+          try { tune[k] = pitchRatio(buffers[k], 440 * Math.pow(2, (k - 69) / 12)); } catch (e) { tune[k] = 1; }
+          try { norm[k] = loudness(buffers[k]); } catch (e) { norm[k] = 1; }
+        }
+        if (i < list.length) setTimeout(step, 0); else resolve({ tune: tune, norm: norm });
+      };
+      step();
+    });
+  }
+  // The recordings are quiet and uneven from note to note: bring each one to the same loudness
+  // (RMS of its first 0.4 s), within limits.
+  function loudness(buf) {
+    var d = buf.getChannelData(0), n = Math.min(d.length, Math.floor(0.4 * buf.sampleRate)), sum = 0;
+    for (var j = 0; j < n; j++) sum += d[j] * d[j];
+    var rms = Math.sqrt(sum / Math.max(1, n));
+    return rms > 1e-5 ? Math.max(0.5, Math.min(80, 0.25 / rms)) : 1;
+  }
+  function pitchRatio(buf, f) {
+    var d = buf.getChannelData(0), sr = buf.sampleRate;
+    var st = Math.floor(0.1 * sr), n = Math.min(Math.floor(0.22 * sr), d.length - st - Math.ceil(sr / f * 1.1) - 2);
+    if (n < sr * 0.05) return 1;
+    var P = sr / f, lo = Math.floor(P * 0.94), hi = Math.ceil(P * 1.06), ac = {}, best = -Infinity, bl = 0;
+    for (var L = lo - 1; L <= hi + 1; L++) {
+      var s = 0;
+      for (var j = st; j < st + n; j++) s += d[j] * d[j + L];
+      ac[L] = s;
+      if (L >= lo && L <= hi && s > best) { best = s; bl = L; }
+    }
+    if (bl <= lo || bl >= hi || !(best > 0)) return 1;
+    var a = ac[bl - 1], c = ac[bl + 1], den = a - 2 * best + c;
+    var lag = bl + (den !== 0 ? (a - c) / (2 * den) : 0);
+    var ratio = (sr / lag) / f, cents = 1200 * Math.log2(ratio);
+    return Math.abs(cents) < 60 ? ratio : 1;
+  }
+
+  function nearestKey(keys, midi) {
+    var best = keys[0];
+    for (var i = 0; i < keys.length; i++) if (Math.abs(keys[i] - midi) < Math.abs(best - midi)) best = keys[i];
+    return best;
+  }
+
+  // The voice the next note will use, decided when the note starts.
+  function voiceKind(ctx) {
+    if (SAMPLE_INSTR[source] && sampleReady(source)) return 'sample';
+    if ((source === 'string' || SAMPLE_INSTR[source]) && ctx._tcStringReady) return 'string';
+    return null;
+  }
+
+  // The app's note filter closes down to about 1.6× the note's pitch to imitate a dulling string.
+  // Recorded notes already dull by themselves, so for them that filter is opened up: the filter the
+  // app gets reads its frequency automation from a stand-in, multiplied ×6 before the real filter.
+  function makeOpenedFilter(ctx, voice) {
+    var f = Native.prototype.createBiquadFilter.call(ctx);
+    var realFreq = f.frequency;
+    var carrier = ctx.createConstantSource();
+    carrier.offset.value = 350;
+    var k = ctx.createGain(); k.gain.value = 6;
+    realFreq.value = 0;
+    carrier.connect(k); k.connect(realFreq);
+    try { carrier.start(); } catch (e) {}
+    Object.defineProperty(f, 'frequency', { configurable: true, value: carrier.offset });
+    voice._filterCarrier = carrier;
+    return f;
+  }
+  function pendingVoice(ctx) {
+    var p = ctx._tcLastOsc;
+    for (var i = 0; p && i < 4; i++, p = p._prev) {
+      if (p._type === 'triangle' && p._next && p._next._type === 'sawtooth' && !p._mode && !p._filterCarrier) return p;
+    }
+    return null;
+  }
+
   // Stands in for an OscillatorNode. Its frequency is a ConstantSourceNode's offset, so every
   // automation call and every connection into it (vibrato) works as on a real oscillator, and
   // what plays is decided at start(): the string model, nothing, or a real oscillator.
@@ -441,6 +623,11 @@
     this._carrier = ctx.createConstantSource();
     this._carrier.offset.value = 440;
     this.frequency = this._carrier.offset;
+    var self0 = this, fp = this.frequency;
+    fp.setValueAtTime = function (v, t) {
+      if (self0._baseF == null && isFinite(v)) self0._baseF = v;
+      return AudioParam.prototype.setValueAtTime.call(fp, v, t);
+    };
     this.detune = ctx.createGain().gain; // accepted, not used by the app
     this.detune.value = 0;
     this._out = ctx.createGain();
@@ -465,11 +652,29 @@
     var ctx = this.context, self = this;
     when = Math.max(ctx.currentTime, Number(when) || 0);
     // The app's guitar note = a triangle immediately followed by a sawtooth.
-    if (this._type === 'triangle' && this._next && this._next._type === 'sawtooth') this._mode = 'string';
-    else if (this._type === 'sawtooth' && this._prev && this._prev._type === 'triangle' && this._prev._mode === 'string') this._mode = 'mute';
+    if (this._type === 'triangle' && this._next && this._next._type === 'sawtooth') this._mode = voiceKind(ctx) || 'osc';
+    else if (this._type === 'sawtooth' && this._prev && this._prev._type === 'triangle' && (this._prev._mode === 'string' || this._prev._mode === 'sample')) this._mode = 'mute';
     else this._mode = 'osc';
     if (this._mode === 'mute') return;
     try { this._carrier.start(); } catch (e) {}
+    if (this._mode === 'sample') {
+      try {
+        var b = bank[source], f0 = this._baseF || this.frequency.value || 440;
+        var key = nearestKey(b.keys, Math.round(69 + 12 * Math.log2(f0 / 440)));
+        var src = ctx.createBufferSource();
+        src.buffer = b.buffers[key];
+        // playback rate = current frequency / the recorded note's frequency
+        src.playbackRate.value = 0;
+        var ratio = ctx.createGain(); ratio.gain.value = 1 / (440 * Math.pow(2, (key - 69) / 12) * ((b.tune && b.tune[key]) || 1));
+        this._carrier.connect(ratio); ratio.connect(src.playbackRate);
+        var lvl = ctx.createGain(); lvl.gain.value = (SAMPLE_GAIN[source] || 1) * ((b.norm && b.norm[key]) || 1);
+        src.connect(lvl); lvl.connect(this._out);
+        src.start(when);
+        this._node = src;
+      } catch (e) {
+        this._mode = ctx._tcStringReady ? 'string' : 'osc';
+      }
+    }
     if (this._mode === 'string') {
       try {
         this._node = new AudioWorkletNode(ctx, 'tc-string', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], processorOptions: { start: when } });
@@ -502,9 +707,10 @@
     var t = this._stopAt;
     try {
       if (this._mode === 'string') this._node.port.postMessage({ stop: t });
-      else if (this._mode === 'osc') this._node.stop(t);
+      else if (this._mode === 'osc' || this._mode === 'sample') this._node.stop(t);
       if (this._mode !== 'mute') this._carrier.stop(t + 0.05);
     } catch (e) {}
+    try { if (this._filterCarrier) this._filterCarrier.stop(t + 0.1); } catch (e) {}
   };
 
   // ───────────────────────── AudioContext hook ─────────────────────────
@@ -524,10 +730,16 @@
           if (window.console) console.warn('[TabCraft FX] effects unavailable:', e);
         }
         loadStringModel(this);
+        if (SAMPLE_INSTR[source]) loadSamples(source, this);
       }
       createOscillator() {
-        if (source === 'string' && this._tcStringReady) return new OscProxy(this);
+        if (voiceKind(this)) return new OscProxy(this);
         return super.createOscillator();
+      }
+      createBiquadFilter() {
+        var v = voiceKind(this) === 'sample' ? pendingVoice(this) : null;
+        if (v) return makeOpenedFilter(this, v);
+        return super.createBiquadFilter();
       }
     };
     window.AudioContext = FXAudioContext;
@@ -565,6 +777,7 @@
     var c = liveChain(), ctx = c && c.ctx;
     if (!ctx) { auditionCtx = auditionCtx || new FXAudioContext(); ctx = auditionCtx; }
     try { if (ctx.state !== 'running') ctx.resume(); } catch (e) {}
+    if (SAMPLE_INSTR[source]) loadSamples(source, ctx);
     var t = ctx.currentTime + 0.06, dest = ctx.destination, q = 0.2;
     // E5 power chord ×2, G5, A5 (let ring), then an open E major strum
     var riff = [[[40, 47, 52], 0, q], [[40, 47, 52], 1, q], [[43, 50, 55], 2, q * 1.5], [[45, 52, 57], 3.5, q * 2.5]];
@@ -611,6 +824,8 @@
     '.tfx-meter{width:90px;height:8px;border-radius:4px;background:var(--tc-sunken,#0b0c0f);overflow:hidden;border:1px solid var(--tc-line,rgba(255,255,255,.075))}',
     '.tfx-meter i{display:block;height:100%;width:0;background:linear-gradient(90deg,#34d399 0%,#34d399 65%,#facc15 82%,#f87171 100%);background-size:90px 100%;transition:width .06s linear}',
     '.tfx-presets{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px;align-items:center}',
+    '.tfx-srcbar{margin-bottom:8px}',
+    '.tfx-srcstatus{font-size:11.5px;color:var(--tc-text-2,#a3a3b0);margin-left:4px}',
     '.tfx-presets .tfx-lbl{font-size:11.5px;font-weight:800;color:var(--tc-text-2,#a3a3b0);margin-right:4px;letter-spacing:.04em}',
     '.tfx-chip{appearance:none;border:1px solid var(--tc-line-strong,rgba(255,255,255,.14));background:transparent;color:inherit;border-radius:999px;height:28px;padding:0 11px;font:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:5px}',
     '.tfx-chip:hover{background:var(--tc-surface-2,#1d1f25)}',
@@ -757,16 +972,6 @@
     power.title = 'すべてのエフェクトをまとめて ON / OFF (原音と聴き比べ)';
     power.addEventListener('click', function () { state.on = !state.on; applyAll(); persist(); refresh(); });
     head.appendChild(power);
-    var src = el('button', 'tfx-btn'); src.type = 'button';
-    src.title = '再生に使うギターの音: 弦モデル (弦をはじく音を計算・歪みが自然) / シンセ (従来の音)';
-    src.addEventListener('click', function () {
-      source = source === 'string' ? 'synth' : 'string';
-      lsSet(SOURCE_KEY, source);
-      refresh();
-      toast(source === 'string' ? '🎸 音源: 弦モデル' : '🎹 音源: シンセ (従来の音)');
-    });
-    head.appendChild(src);
-    ui.src = src;
     var meter = el('div', 'tfx-meter'); meter.title = '出力レベル'; var mBar = el('i'); meter.appendChild(mBar);
     head.appendChild(meter);
     head.appendChild(el('span', 'tfx-sp'));
@@ -787,6 +992,25 @@
     close.addEventListener('click', function () { openPanel(false); });
     head.appendChild(close);
     panel.appendChild(head);
+
+    var srcBar = el('div', 'tfx-presets tfx-srcbar');
+    srcBar.appendChild(el('span', 'tfx-lbl', '音源'));
+    ui.srcBtns = {};
+    SOURCES.forEach(function (k) {
+      var b = el('button', 'tfx-chip', SOURCE_LABEL[k]); b.type = 'button';
+      b.title = {
+        clean: '本物のエレキギター (クリーン) を録音したサンプル音源。初回はネットから読み込みます (約2.5MB)',
+        muted: 'ブリッジミュートしたエレキギターのサンプル音源。初回はネットから読み込みます',
+        string: '弦をはじく振動を計算して鳴らす音 (オフラインでも使えます)',
+        synth: 'アプリ従来のシンセ音'
+      }[k];
+      b.addEventListener('click', function () { setSource(k, true); });
+      srcBar.appendChild(b);
+      ui.srcBtns[k] = b;
+    });
+    ui.srcStatus = el('span', 'tfx-srcstatus');
+    srcBar.appendChild(ui.srcStatus);
+    panel.appendChild(srcBar);
 
     var presets = el('div', 'tfx-presets');
     panel.appendChild(presets);
@@ -872,6 +1096,18 @@
     }
   }
 
+  function setSource(k, announce) {
+    if (SOURCES.indexOf(k) < 0) return;
+    source = k;
+    lsSet(SOURCE_KEY, source);
+    if (SAMPLE_INSTR[k]) {
+      var c = liveChain();
+      if (c) loadSamples(k, c.ctx);
+    }
+    refresh();
+    if (announce) toast('音源: ' + SOURCE_LABEL[k]);
+  }
+
   function saveUserPreset() {
     var name = window.prompt('プリセット名 (24文字まで)', currentPreset && !PRESETS.some(function (p) { return p.name === currentPreset; }) ? currentPreset : 'マイ音色');
     if (name == null) return;
@@ -894,7 +1130,16 @@
     }
     if (!ui.panel) return;
     ui.power.setAttribute('aria-pressed', String(!!state.on));
-    ui.src.textContent = source === 'string' ? '🎸 音源: 弦モデル' : '🎹 音源: シンセ';
+    SOURCES.forEach(function (k) { ui.srcBtns[k].setAttribute('aria-pressed', String(k === source)); });
+    var st = '';
+    if (SAMPLE_INSTR[source]) {
+      var bs = bank[source] && bank[source].status;
+      st = bs === 'ready' ? '✓ サンプル読み込み済み (MusyngKite)'
+        : bs === 'error' ? '⚠ 読み込めませんでした — 弦モデルで再生中'
+        : bs === 'loading' ? '⏳ サンプルを読み込み中… (その間は弦モデル)'
+        : '再生か試聴を押すと読み込みます';
+    }
+    ui.srcStatus.textContent = st;
     ui.power.lastChild.textContent = state.on ? 'エフェクト ON' : 'エフェクト OFF (原音)';
     ui.board.classList.toggle('tfx-bypassed', !state.on);
     PEDALS.forEach(function (pd) {
@@ -999,7 +1244,8 @@
     audition: audition,
     chains: function () { return chains.length; },
     get source() { return source; },
-    setSource: function (v) { source = v === 'synth' ? 'synth' : 'string'; lsSet(SOURCE_KEY, source); refresh(); },
+    setSource: function (v) { setSource(v, false); },
+    sampleStatus: function (k) { return (bank[k || source] || {}).status || 'none'; },
     // tap(ctx => node): connects the final output to a node made on the live context (for tests)
     tap: function (make) { var c = liveChain(); if (!c) return null; var n = make(c.ctx); c.limiter.connect(n); return n; },
     stringReady: function () { var c = liveChain(); return !!(c && c.ctx._tcStringReady); },
