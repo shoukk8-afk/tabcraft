@@ -519,13 +519,13 @@
             var buffers = inst.buffers || {};
             var keys = Object.keys(buffers).map(Number).filter(function (k) { return isFinite(k) && buffers[k]; }).sort(function (a, b) { return a - b; });
             if (!keys.length) throw new Error('no samples');
-            return measureTuning(buffers, keys).then(function (m) { return { buffers: buffers, keys: keys, tune: m.tune, norm: m.norm }; });
+            return measureTuning(buffers, keys).then(function (m) { return { buffers: buffers, keys: keys, tune: m.tune, norm: m.norm, onset: m.onset }; });
           })
           .catch(function (e) { if (i + 1 < SAMPLE_URLS.length) return tryUrl(i + 1); throw e; });
       };
       return tryUrl(0);
     }).then(function (r) {
-      entry.buffers = r.buffers; entry.keys = r.keys; entry.tune = r.tune; entry.norm = r.norm; entry.status = 'ready';
+      entry.buffers = r.buffers; entry.keys = r.keys; entry.tune = r.tune; entry.norm = r.norm; entry.onset = r.onset; entry.status = 'ready';
       refresh();
     }, function (e) {
       entry.status = 'error';
@@ -538,27 +538,40 @@
   // Some recorded notes are a little out of tune (up to about 20 cents). Measure each one once
   // (autocorrelation around the expected period, early in the note) and correct it when playing.
   function measureTuning(buffers, keys) {
-    var tune = {}, norm = {}, list = keys.filter(function (k) { return k >= 28 && k <= 100; }), i = 0;
+    var tune = {}, norm = {}, onset = {}, list = keys.filter(function (k) { return k >= 28 && k <= 100; }), i = 0;
     return new Promise(function (resolve) {
       var step = function () {
         var until = Date.now() + 12;
         while (i < list.length && Date.now() < until) {
           var k = list[i++];
           try { tune[k] = pitchRatio(buffers[k], 440 * Math.pow(2, (k - 69) / 12)); } catch (e) { tune[k] = 1; }
-          try { norm[k] = loudness(buffers[k]); } catch (e) { norm[k] = 1; }
+          try { onset[k] = attackTime(buffers[k]); } catch (e) { onset[k] = 0; }
+          try { norm[k] = loudness(buffers[k], onset[k]); } catch (e) { norm[k] = 1; }
         }
-        if (i < list.length) setTimeout(step, 0); else resolve({ tune: tune, norm: norm });
+        if (i < list.length) setTimeout(step, 0); else resolve({ tune: tune, norm: norm, onset: onset });
       };
       step();
     });
   }
   // The recordings are quiet and uneven from note to note: bring each one to the same loudness
   // (RMS of its first 0.4 s), within limits.
-  function loudness(buf) {
-    var d = buf.getChannelData(0), n = Math.min(d.length, Math.floor(0.4 * buf.sampleRate)), sum = 0;
-    for (var j = 0; j < n; j++) sum += d[j] * d[j];
+  function loudness(buf, from) {
+    var d = buf.getChannelData(0), st = Math.floor((from || 0) * buf.sampleRate);
+    var n = Math.min(d.length - st, Math.floor(0.4 * buf.sampleRate)), sum = 0;
+    for (var j = st; j < st + n; j++) sum += d[j] * d[j];
     var rms = Math.sqrt(sum / Math.max(1, n));
     return rms > 1e-5 ? Math.max(0.5, Math.min(80, 0.25 / rms)) : 1;
+  }
+  // The recordings begin with 3–21 ms of silence, different for every note. The app starts each
+  // note exactly when the previous one on that string ends, so that silence left a small hole at
+  // every note (choppy fast rhythm playing) and made the strings of a chord start unevenly.
+  // Playback starts each recording at its attack instead (1.5 ms before it).
+  function attackTime(buf) {
+    var d = buf.getChannelData(0), sr = buf.sampleRate, n = Math.min(d.length, Math.floor(0.25 * sr)), pk = 0, j;
+    for (j = 0; j < n; j++) { var a = Math.abs(d[j]); if (a > pk) pk = a; }
+    if (!(pk > 0)) return 0;
+    for (j = 0; j < n; j++) if (Math.abs(d[j]) > pk * 0.05) break;
+    return Math.max(0, Math.min(0.05, j / sr - 0.0015));
   }
   function pitchRatio(buf, f) {
     var d = buf.getChannelData(0), sr = buf.sampleRate;
@@ -605,7 +618,57 @@
     try { carrier.start(); } catch (e) {}
     Object.defineProperty(f, 'frequency', { configurable: true, value: carrier.offset });
     voice._filterCarrier = carrier;
+    // the app creates three gains after this filter; the third is the note's volume envelope
+    ctx._tcEnvVoice = voice; ctx._tcEnvCount = 0;
     return f;
+  }
+
+  // The app's note envelope fades every note out over its last quarter, reaching silence
+  // (−50 dB) just after the next note starts. In fast rhythm playing (8th-note backing) that left
+  // a ~30 ms dip below −20 dB at every note: choppy, unlike a strummed guitar whose chord rings until
+  // the next strum. For recorded notes the envelope is taken over: the app's automation on it is
+  // recorded (not applied); attack, peak (accents and ghost notes stay as the app sets them) and the
+  // pick transient are kept, then the note holds until the next one begins and fades out quickly
+  // by the time the app stops it.
+  function takeEnvelope(gainNode, voice) {
+    var param = gainNode.gain, events = [];
+    voice._env = { param: param, events: events };
+    ['setValueAtTime', 'linearRampToValueAtTime', 'exponentialRampToValueAtTime'].forEach(function (m) {
+      param[m] = function (v, t) { events.push({ m: m, v: v, t: t }); return param; };
+    });
+    param.setTargetAtTime = function (v, t, tc) { events.push({ m: 'setTargetAtTime', v: v, t: t, tc: tc }); return param; };
+    param.cancelScheduledValues = function () { events.length = 0; return param; };
+  }
+  function replayEnvelope(env) {
+    env.events.forEach(function (e) {
+      try {
+        if (e.m === 'setTargetAtTime') AudioParam.prototype.setTargetAtTime.call(env.param, e.v, e.t, e.tc);
+        else AudioParam.prototype[e.m].call(env.param, e.v, e.t);
+      } catch (er) {}
+    });
+  }
+  // Called once start and stop times are known. Falls back to the app's own envelope when the
+  // recorded one does not look like the app's note envelope.
+  function shapeEnvelope(env, start, stopAt) {
+    var ev = env.events, P = AudioParam.prototype, param = env.param;
+    var peak = 0, tPeak = 0;
+    ev.forEach(function (e) { if (e.m !== 'setTargetAtTime' && e.v > peak) { peak = e.v; tPeak = e.t; } });
+    var first = ev[0];
+    if (!first || first.m !== 'setValueAtTime' || !(peak > 0.01) || !(tPeak > start - 1e-6) || !(stopAt > tPeak + 0.04)) { replayEnvelope(env); return; }
+    var end = stopAt - 0.03;                           // the app's own end of the note
+    var tD = Math.min(tPeak + 0.06, end - 0.02);       // end of the pick transient
+    // the app ends a note at 1.18× its length: fade from where the next note starts, over ~35 ms
+    // (like the string being picked again), so a chord change does not smear
+    var fadeAt = Math.max(tD + 0.01, start + 0.85 * (end - start));
+    var fadeEnd = Math.max(fadeAt + 0.012, Math.min(stopAt - 0.008, fadeAt + 0.035));
+    try {
+      P.setValueAtTime.call(param, Math.max(1e-4, first.v), first.t);
+      P.linearRampToValueAtTime.call(param, peak, tPeak);
+      P.exponentialRampToValueAtTime.call(param, peak * 0.72, tD);
+      P.exponentialRampToValueAtTime.call(param, peak * 0.55, fadeAt);
+      P.linearRampToValueAtTime.call(param, 0, fadeEnd);
+      env.shaped = true;
+    } catch (e) { replayEnvelope(env); }
   }
   function pendingVoice(ctx) {
     var p = ctx._tcLastOsc;
@@ -651,6 +714,7 @@
     if (this._mode) return;
     var ctx = this.context, self = this;
     when = Math.max(ctx.currentTime, Number(when) || 0);
+    this._startAt = when;
     // The app's guitar note = a triangle immediately followed by a sawtooth.
     if (this._type === 'triangle' && this._next && this._next._type === 'sawtooth') this._mode = voiceKind(ctx) || 'osc';
     else if (this._type === 'sawtooth' && this._prev && this._prev._type === 'triangle' && (this._prev._mode === 'string' || this._prev._mode === 'sample')) this._mode = 'mute';
@@ -669,7 +733,7 @@
         this._carrier.connect(ratio); ratio.connect(src.playbackRate);
         var lvl = ctx.createGain(); lvl.gain.value = (SAMPLE_GAIN[source] || 1) * ((b.norm && b.norm[key]) || 1);
         src.connect(lvl); lvl.connect(this._out);
-        src.start(when);
+        src.start(when, (b.onset && b.onset[key]) || 0);
         this._node = src;
       } catch (e) {
         this._mode = ctx._tcStringReady ? 'string' : 'osc';
@@ -697,6 +761,7 @@
       o.start(when);
       this._node = o;
     }
+    if (this._env && this._mode !== 'sample') { replayEnvelope(this._env); this._env = null; }
     if (this._stopAt != null) this._applyStop();
   };
   OscProxy.prototype.stop = function (when) {
@@ -705,6 +770,18 @@
   };
   OscProxy.prototype._applyStop = function () {
     var t = this._stopAt;
+    var env = this._env;
+    if (env && this._mode === 'sample') {
+      if (!env.done) { env.done = true; env.start = this._startAt; shapeEnvelope(env, this._startAt, t); }
+      else if (env.shaped) {
+        // stopped early (■ / jump): fade out right away
+        try {
+          var P = AudioParam.prototype, now = this.context.currentTime;
+          if (P.cancelAndHoldAtTime) P.cancelAndHoldAtTime.call(env.param, now); else P.cancelScheduledValues.call(env.param, now);
+          P.linearRampToValueAtTime.call(env.param, 0, Math.min(t, now + 0.015));
+        } catch (e) {}
+      }
+    }
     try {
       if (this._mode === 'string') this._node.port.postMessage({ stop: t });
       else if (this._mode === 'osc' || this._mode === 'sample') this._node.stop(t);
@@ -737,9 +814,15 @@
         return super.createOscillator();
       }
       createBiquadFilter() {
+        this._tcEnvVoice = null;
         var v = voiceKind(this) === 'sample' ? pendingVoice(this) : null;
         if (v) return makeOpenedFilter(this, v);
         return super.createBiquadFilter();
+      }
+      createGain() {
+        var g = super.createGain(), v = this._tcEnvVoice;
+        if (v && ++this._tcEnvCount === 3) { this._tcEnvVoice = null; if (!v._mode) takeEnvelope(g, v); }
+        return g;
       }
     };
     window.AudioContext = FXAudioContext;
