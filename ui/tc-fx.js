@@ -687,9 +687,30 @@
     try { carrier.start(); } catch (e) {}
     Object.defineProperty(f, 'frequency', { configurable: true, value: carrier.offset });
     voice._filterCarrier = carrier;
+    watchFilter(ctx, voice, carrier.offset);
+    return f;
+  }
+  // The string model keeps the app's filter as it is; only its envelope is taken over.
+  function makeWatchedFilter(ctx, voice) {
+    var f = Native.prototype.createBiquadFilter.call(ctx);
+    voice._watched = true;
+    watchFilter(ctx, voice, f.frequency);
+    return f;
+  }
+  function watchFilter(ctx, voice, param) {
+    // A palm-muted note is the only one whose filter closes 0.12 s after the pick: note it, so the
+    // chug can be held until the next pick (see _applyStop).
+    var t0 = null, AP = AudioParam.prototype;
+    param.setValueAtTime = function (v, t) { if (t0 == null) t0 = t; return AP.setValueAtTime.call(param, v, t); };
+    param.exponentialRampToValueAtTime = function (v, t) {
+      if (voice._pm == null && t0 != null) voice._pm = Math.abs(t - t0 - 0.12) < 1e-4;
+      // the string model through the app's muted-note filter (down to ~260 Hz) all but vanished
+      // behind the drive's low cut: keep a muted chug's body (~800 Hz and up) audible
+      if (voice._pm && voice._watched) v = Math.max(v, 800);
+      return AP.exponentialRampToValueAtTime.call(param, v, t);
+    };
     // the app creates three gains after this filter; the third is the note's volume envelope
     ctx._tcEnvVoice = voice; ctx._tcEnvCount = 0;
-    return f;
   }
 
   // The app's note envelope fades every note out over its last quarter, reaching silence
@@ -718,7 +739,7 @@
   }
   // Called once start and stop times are known. Falls back to the app's own envelope when the
   // recorded one does not look like the app's note envelope.
-  function shapeEnvelope(env, start, stopAt) {
+  function shapeEnvelope(env, start, stopAt, hold) {
     var ev = env.events, P = AudioParam.prototype, param = env.param;
     var peak = 0, tPeak = 0;
     ev.forEach(function (e) { if (e.m !== 'setTargetAtTime' && e.v > peak) { peak = e.v; tPeak = e.t; } });
@@ -734,7 +755,7 @@
       P.setValueAtTime.call(param, Math.max(1e-4, first.v), first.t);
       P.linearRampToValueAtTime.call(param, peak, tPeak);
       P.exponentialRampToValueAtTime.call(param, peak * 0.72, tD);
-      P.exponentialRampToValueAtTime.call(param, peak * 0.55, fadeAt);
+      P.exponentialRampToValueAtTime.call(param, peak * (hold || 0.55), fadeAt);
       P.linearRampToValueAtTime.call(param, 0, fadeEnd);
       env.shaped = true;
     } catch (e) { replayEnvelope(env); }
@@ -742,7 +763,7 @@
   function pendingVoice(ctx) {
     var p = ctx._tcLastOsc;
     for (var i = 0; p && i < 4; i++, p = p._prev) {
-      if (p._type === 'triangle' && p._next && p._next._type === 'sawtooth' && !p._mode && !p._filterCarrier) return p;
+      if (p._type === 'triangle' && p._next && p._next._type === 'sawtooth' && !p._mode && !p._filterCarrier && !p._watched) return p;
     }
     return null;
   }
@@ -830,7 +851,7 @@
       o.start(when);
       this._node = o;
     }
-    if (this._env && this._mode !== 'sample') { replayEnvelope(this._env); this._env = null; }
+    if (this._env && this._mode !== 'sample' && this._mode !== 'string') { replayEnvelope(this._env); this._env = null; }
     if (this._stopAt != null) this._applyStop();
   };
   OscProxy.prototype.stop = function (when) {
@@ -840,8 +861,23 @@
   OscProxy.prototype._applyStop = function () {
     var t = this._stopAt;
     var env = this._env;
-    if (env && this._mode === 'sample') {
-      if (!env.done) { env.done = true; env.start = this._startAt; shapeEnvelope(env, this._startAt, t); }
+    if (env && (this._mode === 'sample' || this._mode === 'string')) {
+      if (!env.done) {
+        env.done = true; env.start = this._startAt;
+        var hold;
+        if (this._pm) {
+          // The app ends a palm-muted note at 0.68× its length (at most 0.2 s), so in 8th-note
+          // chugging each one went silent ~70 ms before the next pick. Through a distortion a
+          // muted string keeps sounding, damped, until it is picked again: hold it to the same
+          // point as an open note (1.18× its length), quieter, then fade.
+          var len = t - 0.03 - this._startAt;
+          var beat = len < 0.199 ? len / 0.68 : Math.min(0.6, len * 1.6);
+          t = this._startAt + 1.18 * beat + 0.03;
+          this._stopAt = t;
+          hold = 0.42;
+        }
+        shapeEnvelope(env, this._startAt, t, hold);
+      }
       else if (env.shaped) {
         // stopped early (■ / jump): fade out right away
         try {
@@ -884,8 +920,8 @@
       }
       createBiquadFilter() {
         this._tcEnvVoice = null;
-        var v = voiceKind(this) === 'sample' ? pendingVoice(this) : null;
-        if (v) return makeOpenedFilter(this, v);
+        var kind = voiceKind(this), v = kind ? pendingVoice(this) : null;
+        if (v) return kind === 'sample' ? makeOpenedFilter(this, v) : makeWatchedFilter(this, v);
         return super.createBiquadFilter();
       }
       createGain() {
