@@ -525,11 +525,27 @@
   // a soft clean tone. For it: a fixed low-pass on the recording (like a neck pickup with the tone
   // knob down a little), the app's dulling filter opened less (×3.5 instead of ×6, so the note
   // mellows as it rings), a slower attack that rounds off the pick click, and a smaller pick accent.
+  // The twang was strongest on the low strings (their 1–3 kHz harmonics are loud and the low-pass
+  // let them through), so low notes get a lower cutoff, a steeper low-pass (its second stage sits
+  // at the cutoff on low notes and moves up out of the way, ×4, on high ones),
+  // and a slower attack with almost no pick accent. Values go smoothly from E2 (82 Hz) to E4.
   var SAMPLE_SOFT = {
-    clean: { open: 3.5, lpMin: 1700, lpMax: 3400, lpMul: 6, attack: 0.009, accent: 0.86 },
-    muted: { open: 6, lpMin: 0, attack: 0, accent: 0.72 }
+    clean: { open: 3.5, lpMin: 950, lpMax: 3400, lpMul: 7,
+      attackLo: 0.018, attackHi: 0.009, accentLo: 0.95, accentHi: 0.86 },
+    muted: { open: 6, lpMin: 0 }
   };
   function softFor(key) { return SAMPLE_SOFT[key] || SAMPLE_SOFT.muted; }
+  // per-note values: low (≤ 82 Hz) → high (≥ 330 Hz), on a log-frequency scale
+  function softNote(soft, f0) {
+    if (!soft.lpMin) return { attack: 0, accent: 0.72 };
+    var x = Math.max(0, Math.min(1, Math.log2(f0 / 82.4) / 2));
+    return {
+      lp: Math.max(soft.lpMin, Math.min(soft.lpMax, f0 * soft.lpMul)),
+      lp2: Math.max(soft.lpMin, Math.min(soft.lpMax, f0 * soft.lpMul)) * (1 + 3 * x),
+      attack: soft.attackLo + (soft.attackHi - soft.attackLo) * x,
+      accent: soft.accentLo + (soft.accentHi - soft.accentLo) * x
+    };
+  }
   var SAMPLE_URLS = [
     function (name) { return 'https://gleitz.github.io/midi-js-soundfonts/MusyngKite/' + name + '-mp3.js'; },
     function (name) { return 'https://raw.githubusercontent.com/gleitz/midi-js-soundfonts/gh-pages/MusyngKite/' + name + '-mp3.js'; }
@@ -852,13 +868,17 @@
         var ratio = ctx.createGain(); ratio.gain.value = 1 / (440 * Math.pow(2, (key - 69) / 12) * ((b.tune && b.tune[key]) || 1));
         this._carrier.connect(ratio); ratio.connect(src.playbackRate);
         var lvl = ctx.createGain(); lvl.gain.value = (SAMPLE_GAIN[source] || 1) * ((b.norm && b.norm[key]) || 1);
-        var soft = softFor(source);
-        if (soft.lpMin) {
-          // fixed (never automated) low-pass: costs nothing per sample beyond the filter itself
-          var lp = Native.prototype.createBiquadFilter.call(ctx);
-          lp.type = 'lowpass'; lp.Q.value = 0.5;
-          lp.frequency.value = Math.max(soft.lpMin, Math.min(soft.lpMax, f0 * soft.lpMul));
-          src.connect(lp); lp.connect(lvl);
+        var soft = softNote(softFor(source), f0);
+        if (soft.lp) {
+          // fixed (never automated) two-stage low-pass: costs nothing per sample beyond the
+          // filters themselves
+          var mk = function (fc) {
+            var lp = Native.prototype.createBiquadFilter.call(ctx);
+            lp.type = 'lowpass'; lp.Q.value = 0.5; lp.frequency.value = Math.min(fc, ctx.sampleRate * 0.45);
+            return lp;
+          };
+          var lp1 = mk(soft.lp), lp2 = mk(soft.lp2);
+          src.connect(lp1); lp1.connect(lp2); lp2.connect(lvl);
         } else src.connect(lvl);
         lvl.connect(this._out);
         this._soft = soft;
