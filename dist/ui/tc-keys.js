@@ -168,6 +168,99 @@
     if (r && r.digitTimer && e.target && e.target.closest && e.target.closest('#score-pages')) flushDigit();
   }, true);
 
+  // ── 小節削除: works every time, and keeps deleting while held down ──
+  // A range selection made before the delete still points at the old measure numbers, so after
+  // the first delete it covered other measures (or none). Drop it before each delete.
+  function clearStaleSelection() {
+    var r = st();
+    if (!r) return;
+    r.sel = [];
+    r.selAnchor = null;
+  }
+  var HOLD_DELAY = 420;   // ms before repeating starts
+  var HOLD_FIRST = 230;   // first repeat interval
+  var HOLD_MIN = 110;     // fastest repeat interval
+  var hold = null;        // { timer, interval, pointerId, btn }
+  var swallowClick = false, swallowTimer = null;
+  function deleteMeasureOnce(repeating) {
+    var b = $('bar-del');
+    if (!b || b.disabled) return false;
+    var r = st();
+    var before = r && r.score ? r.score.measures.length : 0;
+    // While held, stop at the last measure instead of wiping its notes.
+    if (repeating && before <= 1) return false;
+    clearStaleSelection();
+    b.click(); // untrusted click: passes the guard below and runs the app's own delete
+    // Only one measure is left: the app clears it instead, so there is nothing more to repeat.
+    return before > 1;
+  }
+  // Stops repeating (the button may still be held down).
+  function stopHold() {
+    if (!hold) return;
+    clearTimeout(hold.timer);
+    hold.timer = null;
+    hold.done = true;
+  }
+  // The pointer was released: the browser still sends one click, which must not delete again.
+  function releaseHold() {
+    stopHold();
+    if (hold && hold.btn) hold.btn.classList.remove('tck-holding');
+    hold = null;
+    clearTimeout(swallowTimer);
+    swallowTimer = setTimeout(function () { swallowClick = false; }, 450);
+  }
+  function repeatHold() {
+    if (!hold || hold.done) return;
+    if (!deleteMeasureOnce(true)) return stopHold();
+    hold.interval = Math.max(HOLD_MIN, Math.round(hold.interval * 0.9));
+    hold.timer = setTimeout(repeatHold, hold.interval);
+  }
+  function setupMeasureDelete() {
+    var b = $('bar-del');
+    if (!b || b.getAttribute('data-tck-hold')) return;
+    b.setAttribute('data-tck-hold', '1');
+    if (b.title && b.title.indexOf('長押し') < 0) b.title += '（長押しで連続削除）';
+    b.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0 || b.disabled) return;
+      releaseHold();
+      clearTimeout(swallowTimer);
+      swallowClick = true;
+      hold = { timer: null, interval: HOLD_FIRST, pointerId: e.pointerId, btn: b };
+      try { b.setPointerCapture(e.pointerId); } catch (err) {}
+      b.classList.add('tck-holding');
+      if (!deleteMeasureOnce()) return stopHold();
+      hold.timer = setTimeout(repeatHold, HOLD_DELAY);
+    });
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (t) {
+      b.addEventListener(t, function (e) { if (hold && e.pointerId === hold.pointerId) releaseHold(); });
+    });
+    // Long-press on touch screens must not open the context menu / text callout.
+    b.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+    window.addEventListener('blur', releaseHold);
+    document.addEventListener('visibilitychange', function () { if (document.hidden) releaseHold(); });
+  }
+  // Runs before the app's own click handler on the button.
+  window.addEventListener('click', function (e) {
+    var t = e.target && e.target.closest && e.target.closest('#bar-del');
+    if (!t) return;
+    if (e.isTrusted && swallowClick) {
+      // Already handled on pointerdown.
+      swallowClick = false;
+      clearTimeout(swallowTimer);
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    // Keyboard (Enter / Space) or a script: just make sure the delete starts clean.
+    clearStaleSelection();
+  }, true);
+  var holdCss = document.createElement('style');
+  holdCss.id = 'tc-keys-hold-style';
+  holdCss.textContent =
+    '#bar-del{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}' +
+    '#bar-del.tck-holding{filter:brightness(1.25);box-shadow:0 0 0 2px var(--tc-danger,#ef4444) inset}';
+  document.head.appendChild(holdCss);
+
   // ── Wire up once the app is ready ──
   function addKbd(id, text) {
     var b = $(id);
@@ -189,6 +282,7 @@
       addKbd('bar-add-before', 'Shift+I');
       addKbd('bar-dup', 'D');
       addKbd('btn-auto-adv', 'A');
+      setupMeasureDelete();
     })();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
